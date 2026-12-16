@@ -52,15 +52,17 @@
 ### 7.1 进程模型
 
 - `AriaFlow.exe`（Tauri 主进程，Rust）启动时拉起 `aria2c.exe` 子进程。参数：`--enable-rpc`、`--rpc-listen-all=false`、`--rpc-listen-port=<空闲端口>`、`--rpc-secret=<随机 32 位十六进制>`、`--rpc-max-request-size=32M`、`--dir=<下载目录>`、`--input-file` 和 `--save-session` 指向同一个会话文件、`--save-session-interval=30`、`--force-save=true`、`--seed-time=0`、`--max-concurrent-downloads=5`、`--max-connection-per-server=16`、`--split=16`、`--continue`、`--log`。
-- 退出时先调用 `aria2.shutdown`，3 秒内没退出就强制结束。
+- 退出时先调用 `aria2.shutdown`，等它存好会话后退出，最多等 6 秒，没退出就强制结束。
+- 更新安装前先做同样的事：安装包下载完成后，前端调用 `prepare_update` 命令停掉 aria2，再启动安装器。Windows 上更新器启动安装器后直接结束进程，不经过正常退出流程；下载安装包期间下载任务照常进行。
+- aria2c 放进一个 Windows 作业对象（kill-on-close）：AriaFlow 崩溃、被强行结束或直接退出时，系统连带结束 aria2c，不留后台进程。
 - 同一时刻只允许一个实例（`tauri-plugin-single-instance`）。第二个实例启动时唤起已有窗口。
 
 ### 7.2 前后端分工
 
 - 前端不直接访问 aria2。它调用 Tauri 命令 `rpc(method, params)`，Rust 端补上密钥后转发到 `http://127.0.0.1:<port>/jsonrpc`。
-- 方法白名单：`addUri`、`addTorrent`、`addMetalink`、`remove`、`forceRemove`、`pause`、`pauseAll`、`unpause`、`unpauseAll`、`tellStatus`、`getUris`、`getFiles`、`getPeers`、`getServers`、`getGlobalStat`、`changeGlobalOption`、`changeOption`、`getGlobalOption`、`getOption`、`purgeDownloadResult`、`removeDownloadResult`、`getSessionInfo`、`getVersion`。
+- 方法白名单：`addUri`、`addTorrent`、`addMetalink`、`remove`、`forceRemove`、`pause`、`pauseAll`、`unpause`、`unpauseAll`、`tellStatus`、`tellActive`、`tellWaiting`、`tellStopped`、`getUris`、`getFiles`、`getPeers`、`getServers`、`getGlobalStat`、`changeGlobalOption`、`changeOption`、`getGlobalOption`、`getOption`、`purgeDownloadResult`、`removeDownloadResult`、`getSessionInfo`、`getVersion`。
 - 进度更新：Rust 端每秒轮询一次（正在下载、等待中、已结束、全局统计），以 `aria2://state` 事件推给前端。这和我最初说的 WebSocket 不同：轮询不用处理断线重连，更稳；界面体验一样是每秒刷新。
-- 其它命令：`get_settings` / `save_settings`、`pick_torrent`（弹窗选种子文件，返回 base64）、`pick_directory`、`open_path`（只允许打开下载目录内的路径）、`engine_info`。
+- 其它命令：`get_settings` / `save_settings`、`pick_torrent`（弹窗选种子文件，返回 base64）、`pick_directory`、`open_path`（只允许打开下载目录内的路径）、`engine_info`、`prepare_update`（更新安装前停掉 aria2）。
 
 ### 7.3 界面
 

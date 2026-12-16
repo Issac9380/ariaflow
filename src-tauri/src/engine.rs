@@ -44,7 +44,9 @@ const ALLOWED_METHODS: &[&str] = &[
 
 const READY_TIMEOUT: Duration = Duration::from_secs(10);
 const READY_INTERVAL: Duration = Duration::from_millis(200);
-const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
+// aria2 answers `aria2.shutdown` at once and exits about three seconds later,
+// once it has saved its session.
+const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(6);
 const SHUTDOWN_INTERVAL: Duration = Duration::from_millis(100);
 const SHUTDOWN_REQUEST_TIMEOUT: Duration = Duration::from_secs(1);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
@@ -113,6 +115,9 @@ pub struct Engine {
     version: String,
     port: u16,
     child: Mutex<ChildState>,
+    /// Held for its side effect: closing the job ends aria2c.
+    #[cfg(windows)]
+    _job: Option<job::Job>,
 }
 
 impl Engine {
@@ -174,6 +179,8 @@ impl Engine {
         let child = command
             .spawn()
             .map_err(|err| format!("failed to start {}: {err}", exe.display()))?;
+        #[cfg(windows)]
+        let job = job::Job::attach(&child);
         let mut engine = Engine {
             client,
             url,
@@ -184,6 +191,8 @@ impl Engine {
                 child,
                 exited: false,
             }),
+            #[cfg(windows)]
+            _job: job,
         };
         engine.wait_until_ready(&log)?;
         Ok(engine)
@@ -206,7 +215,7 @@ impl Engine {
         }
     }
 
-    /// Asks aria2 to save its session and quit, then kills it after 3 seconds.
+    /// Asks aria2 to save its session and quit, then kills it after 6 seconds.
     ///
     /// aria2 answers the request and exits a few seconds later, so the
     /// response is not waited for.
@@ -291,6 +300,103 @@ impl Drop for Engine {
         if !state.exited {
             let _ = state.child.kill();
             let _ = state.child.wait();
+        }
+    }
+}
+
+/// Windows job object. The system ends every process in the job when the last
+/// handle to it is closed, and that happens however AriaFlow goes away: normal
+/// exit, crash, or the updater's `std::process::exit`. Without it an
+/// `aria2c.exe` could stay behind in the background and the next start would
+/// run a second engine on the same session file.
+#[cfg(windows)]
+mod job {
+    use std::os::windows::io::AsRawHandle;
+    use std::process::Child;
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+        SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    };
+
+    pub struct Job(HANDLE);
+
+    // SAFETY: the handle belongs to this value alone and is only passed to the
+    // job object functions, which accept a job handle from any thread.
+    unsafe impl Send for Job {}
+    unsafe impl Sync for Job {}
+
+    impl Job {
+        /// Puts `child` into a new kill-on-close job. `None` when Windows
+        /// refuses: the job is a safety net, so the engine starts without it.
+        pub fn attach(child: &Child) -> Option<Job> {
+            // SAFETY: plain Win32 calls. The info struct is fully initialized
+            // and passed with its own size, and the child's process handle
+            // stays open for as long as the `Child` lives.
+            unsafe {
+                let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+                if job.is_null() {
+                    return None;
+                }
+                let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+                info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+                let configured = SetInformationJobObject(
+                    job,
+                    JobObjectExtendedLimitInformation,
+                    std::ptr::from_ref(&info).cast(),
+                    u32::try_from(std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>())
+                        .ok()?,
+                ) != 0;
+                if !configured || AssignProcessToJobObject(job, child.as_raw_handle()) == 0 {
+                    CloseHandle(job);
+                    return None;
+                }
+                Some(Job(job))
+            }
+        }
+    }
+
+    impl Drop for Job {
+        fn drop(&mut self) {
+            // SAFETY: the handle is closed once, here, and never used again.
+            unsafe {
+                CloseHandle(self.0);
+            }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use std::os::windows::process::CommandExt;
+        use std::process::{Command, Stdio};
+        use std::time::{Duration, Instant};
+
+        #[test]
+        fn closing_the_job_ends_the_child() {
+            // `ping` keeps the shell alive for about 20 seconds unless it is
+            // killed.
+            let mut child = Command::new("cmd.exe")
+                .args(["/c", "ping", "-n", "20", "127.0.0.1"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .creation_flags(0x0800_0000)
+                .spawn()
+                .expect("spawn cmd.exe");
+            let job = Job::attach(&child).expect("attach to a job");
+
+            drop(job);
+
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                if let Ok(Some(_)) = child.try_wait() {
+                    return;
+                }
+                assert!(Instant::now() < deadline, "the child outlived its job");
+                std::thread::sleep(Duration::from_millis(50));
+            }
         }
     }
 }

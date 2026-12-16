@@ -81,3 +81,8 @@ export function openPath(path: string, reveal: boolean): Promise<void> {
 export function engineInfo(): Promise<EngineInfo> {
   return call<EngineInfo>('engine_info');
 }
+
+/** 更新安装前让 aria2 存好会话并退出；安装器启动后应用就直接退出了。 */
+export function prepareUpdate(): Promise<void> {
+  return call<void>('prepare_update');
+}

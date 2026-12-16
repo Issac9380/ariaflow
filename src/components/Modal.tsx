@@ -14,6 +14,18 @@ const FOCUSABLE = [
 ].join(',');
 
 /**
+ * 焦点在面板里时归这个面板；落在 body 上（点了面板里的非可聚焦区域，或刚聚焦的元素被移除）
+ * 时归最上层的对话框。焦点在别的对话框里时谁都不响应。
+ */
+function ownsFocus(element: HTMLElement): boolean {
+  const active = document.activeElement;
+  if (active && element.contains(active)) return true;
+  if (active && active !== document.body) return false;
+  const dialogs = document.querySelectorAll('[role="dialog"]');
+  return dialogs[dialogs.length - 1] === element;
+}
+
+/**
  * 对话框和抽屉共用的键盘行为：Esc 关闭，Tab 留在面板里，关闭后把焦点还给打开它的元素。
  * 只有焦点在面板里时才响应，所以叠在一起的对话框里只有最上面那个会关。
  */
@@ -48,7 +60,7 @@ export function useDialogFocus<T extends HTMLElement>(
     }
 
     const onKeyDown = (event: KeyboardEvent): void => {
-      if (!element.contains(document.activeElement)) return;
+      if (!ownsFocus(element)) return;
 
       if (event.key === 'Escape') {
         event.preventDefault();
@@ -65,10 +77,11 @@ export function useDialogFocus<T extends HTMLElement>(
       const first = items[0];
       const last = items[items.length - 1];
       const active = document.activeElement;
-      if (event.shiftKey && active === first) {
+      const inside = active !== null && element.contains(active);
+      if (event.shiftKey && (!inside || active === first)) {
         event.preventDefault();
         last.focus();
-      } else if (!event.shiftKey && active === last) {
+      } else if (!event.shiftKey && (!inside || active === last)) {
         event.preventDefault();
         first.focus();
       }

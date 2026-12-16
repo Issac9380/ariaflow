@@ -116,6 +116,15 @@ describe("toTask", () => {
     const task = toTask({ ...minimal, status: "error", errorCode: "1", errorMessage: "Network problem" });
     expect(task.errorMessage).toBe("Network problem");
   });
+
+  it("200 个汉字的任务名原样保留，不截断", () => {
+    const name = "下载".repeat(100);
+    expect(name).toHaveLength(200);
+    const task = toTask({ ...minimal, bittorrent: { info: { name }, mode: "multi" } });
+    expect(task.name).toBe(name);
+    // 界面靠 CSS 省略号截断，title 里是完整的名字
+    expect(task.name).not.toContain("…");
+  });
 });
 
 describe("partition", () => {

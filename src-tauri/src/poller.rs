@@ -4,6 +4,7 @@ use crate::engine::stopped_offset;
 use crate::AppState;
 use serde::Serialize;
 use serde_json::{json, Value};
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -71,23 +72,29 @@ pub fn spawn(app: AppHandle) {
         let mut ticker = tokio::time::interval(INTERVAL);
         loop {
             ticker.tick().await;
-            let snapshot = tick(&app).await;
-            if let Err(err) = app.emit(STATE_EVENT, snapshot) {
-                eprintln!("failed to emit {STATE_EVENT}: {err}");
+            if let Some(snapshot) = tick(&app).await {
+                if let Err(err) = app.emit(STATE_EVENT, snapshot) {
+                    eprintln!("failed to emit {STATE_EVENT}: {err}");
+                }
             }
         }
     });
 }
 
-async fn tick(app: &AppHandle) -> StateSnapshot {
+/// `None` while the engine is being stopped on purpose: the last snapshot
+/// stays on screen instead of being replaced by an "engine is down" report.
+async fn tick(app: &AppHandle) -> Option<StateSnapshot> {
     let state = app.state::<AppState>();
+    if state.stopping.load(Ordering::SeqCst) {
+        return None;
+    }
     let Some(engine) = state.engine.as_ref() else {
-        return StateSnapshot::offline(
+        return Some(StateSnapshot::offline(
             state
                 .engine_error
                 .clone()
                 .unwrap_or_else(|| "the download engine is not running".to_string()),
-        );
+        ));
     };
 
     // aria2 pages the stopped list from its oldest entry, so the offset needs
@@ -96,7 +103,7 @@ async fn tick(app: &AppHandle) -> StateSnapshot {
     // would leave the offset past the end of the list.
     let stat = match engine.call("aria2.getGlobalStat", vec![]).await {
         Ok(stat) => stat,
-        Err(err) => return StateSnapshot::offline(err),
+        Err(err) => return Some(StateSnapshot::offline(err)),
     };
     let num_stopped = stat
         .get("numStopped")
@@ -119,20 +126,20 @@ async fn tick(app: &AppHandle) -> StateSnapshot {
     );
 
     match (active, waiting, stopped) {
-        (Ok(active), Ok(waiting), Ok(stopped)) => StateSnapshot {
+        (Ok(active), Ok(waiting), Ok(stopped)) => Some(StateSnapshot {
             connected: true,
             error: None,
             active: into_array(active),
             waiting: into_array(waiting),
             stopped: into_array(stopped),
             stat,
-        },
+        }),
         (active, waiting, stopped) => {
             let error = [active, waiting, stopped]
                 .into_iter()
                 .find_map(Result::err)
                 .unwrap_or_else(|| "the download engine is not answering".to_string());
-            StateSnapshot::offline(error)
+            Some(StateSnapshot::offline(error))
         }
     }
 }

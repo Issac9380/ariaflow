@@ -309,13 +309,30 @@ export default function TaskDetail({ task, onClose }: { task: Task; onClose: () 
   const [tab, setTab] = useState<Tab>('files');
   const [detail, setDetail] = useState<Detail>(EMPTY);
   const latest = useRef(0);
+  const applied = useRef(0);
+  const busyGid = useRef<string | null>(null);
+  const mounted = useRef(true);
   const tabsId = useId();
   const gid = task.gid;
 
   useEffect(() => {
-    if (!snapshot) return;
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
+  // 换任务：清空旧内容，并让还在路上的旧请求作废
+  useEffect(() => {
+    setDetail(EMPTY);
+    applied.current = (latest.current += 1);
+  }, [gid]);
+
+  useEffect(() => {
+    // 同一个任务同一时刻只发一批，请求慢的时候不会越积越多
+    if (!snapshot || busyGid.current === gid) return;
     const id = (latest.current += 1);
-    let cancelled = false;
+    busyGid.current = gid;
 
     void Promise.all([
       quiet(api.getFiles(gid), [] as Aria2File[]),
@@ -323,13 +340,13 @@ export default function TaskDetail({ task, onClose }: { task: Task; onClose: () 
       quiet(api.rpc<Aria2ServerGroup[]>('getServers', [gid]), [] as Aria2ServerGroup[]),
       quiet(api.rpc<Aria2Status>('tellStatus', [gid, STATUS_KEYS]), null),
     ]).then(([files, peers, servers, status]) => {
-      // 只采用最后一次发起的请求的结果：请求慢了也不会用旧数据盖掉新数据
-      if (!cancelled && id === latest.current) setDetail({ files, peers, servers, status });
+      if (busyGid.current === gid) busyGid.current = null;
+      // 慢的批次不会被丢：只要比已经采用的批次新就采用；旧任务的结果一律不要
+      if (mounted.current && id > applied.current) {
+        applied.current = id;
+        setDetail({ files, peers, servers, status });
+      }
     });
-
-    return () => {
-      cancelled = true;
-    };
   }, [snapshot, gid]);
 
   const onTabKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {

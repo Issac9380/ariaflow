@@ -1,4 +1,4 @@
-//! The seven Tauri commands the frontend calls.
+//! The eight Tauri commands the frontend calls.
 
 use crate::engine::{self, Engine, EngineInfo};
 use crate::settings::{self, Settings};
@@ -175,6 +175,16 @@ pub fn engine_info(state: State<'_, AppState>) -> EngineInfo {
             running: false,
         },
     }
+}
+
+/// Stops aria2 so it saves its session before an update is installed.
+///
+/// On Windows the updater launches the installer and ends the process without
+/// going through `RunEvent::Exit`, so the frontend calls this first. Until
+/// then downloads keep running, including while the installer is downloading.
+#[tauri::command]
+pub async fn prepare_update(app: AppHandle) {
+    crate::stop_engine(&app);
 }
 
 fn engine_unavailable(state: &AppState) -> String {

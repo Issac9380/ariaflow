@@ -6,6 +6,7 @@ pub mod engine;
 pub mod settings;
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use tauri::Manager;
 
@@ -16,6 +17,26 @@ pub struct AppState {
     pub engine_error: Option<String>,
     pub settings: Mutex<settings::Settings>,
     pub settings_path: PathBuf,
+    /// Set once the engine is being stopped on purpose; the poller then stays
+    /// quiet instead of reporting the engine as unreachable.
+    pub stopping: AtomicBool,
+}
+
+/// Asks aria2 to save its session and quit, and waits for it.
+///
+/// Safe to call from any thread, a tokio worker included: the wait runs on a
+/// thread of its own, because `block_on` panics inside a runtime.
+fn stop_engine(app: &tauri::AppHandle) {
+    let state = app.state::<AppState>();
+    state.stopping.store(true, Ordering::SeqCst);
+    if let Some(engine) = state.engine.as_ref() {
+        std::thread::scope(|scope| {
+            scope
+                .spawn(|| tauri::async_runtime::block_on(engine.shutdown()))
+                .join()
+                .ok();
+        });
+    }
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -54,6 +75,7 @@ pub fn run() {
                 engine_error,
                 settings: Mutex::new(settings),
                 settings_path,
+                stopping: AtomicBool::new(false),
             });
             poller::spawn(app.handle().clone());
             tray::setup(app.handle())?;
@@ -81,15 +103,14 @@ pub fn run() {
             commands::pick_torrent,
             commands::pick_directory,
             commands::open_path,
-            commands::engine_info
+            commands::engine_info,
+            commands::prepare_update
         ])
         .build(tauri::generate_context!())
         .expect("error while running AriaFlow")
         .run(|app, event| {
             if let tauri::RunEvent::Exit = event {
-                if let Some(engine) = app.state::<AppState>().engine.as_ref() {
-                    tauri::async_runtime::block_on(engine.shutdown());
-                }
+                stop_engine(app);
             }
         });
 }
