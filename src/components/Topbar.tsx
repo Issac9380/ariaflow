@@ -1,0 +1,87 @@
+import { Languages, Monitor, Moon, Plus, Search, Sun, X } from 'lucide-react';
+import { useI18n } from '../i18n';
+import { useEngine } from '../lib/store';
+import type { Settings, ViewKey } from '../lib/types';
+import Button from './ui/Button';
+import IconButton from './ui/IconButton';
+import Input from './ui/Input';
+
+const NEXT_THEME: Record<Settings['theme'], Settings['theme']> = {
+  dark: 'light',
+  light: 'system',
+  system: 'dark',
+};
+
+const THEME_ICON = { dark: Moon, light: Sun, system: Monitor };
+
+interface TopbarProps {
+  view: ViewKey;
+  count: number;
+  query: string;
+  onQuery: (value: string) => void;
+  onNewTask: () => void;
+}
+
+/** 顶栏：视图标题、搜索框、主题、语言、“新建任务”主按钮。 */
+export default function Topbar({ view, count, query, onQuery, onNewTask }: TopbarProps) {
+  const { settings, actions } = useEngine();
+  const { t, language } = useI18n();
+
+  const ThemeIcon = THEME_ICON[settings.theme];
+  const title =
+    view === 'settings' ? t('nav.settings') : t('topbar.viewTitle', { name: t(`nav.${view}`), count });
+  const nextLanguage = language === 'zh' ? 'en' : 'zh';
+
+  return (
+    <header className="flex h-14 shrink-0 items-center gap-2 border-b border-line px-4">
+      <h1 className="min-w-0 flex-1 truncate text-[20px] font-semibold text-text">{title}</h1>
+
+      <Input
+        type="text"
+        value={query}
+        onChange={(event) => onQuery(event.target.value)}
+        placeholder={t('topbar.search')}
+        aria-label={t('topbar.search')}
+        leading={<Search className="h-4 w-4" aria-hidden="true" />}
+        trailing={
+          query ? (
+            <IconButton size="sm" label={t('topbar.searchClear')} onClick={() => onQuery('')}>
+              <X className="h-4 w-4" aria-hidden="true" />
+            </IconButton>
+          ) : undefined
+        }
+        className="w-64 max-[719px]:w-40"
+      />
+
+      <Button
+        variant="ghost"
+        size="sm"
+        aria-label={t('topbar.theme')}
+        title={t('topbar.theme')}
+        icon={<ThemeIcon className="h-4 w-4" aria-hidden="true" />}
+        onClick={() => void actions.saveSettings({ ...settings, theme: NEXT_THEME[settings.theme] })}
+      >
+        {t(`topbar.theme.${settings.theme}`)}
+      </Button>
+
+      <Button
+        variant="ghost"
+        size="sm"
+        aria-label={t('topbar.language')}
+        title={t('topbar.language')}
+        icon={<Languages className="h-4 w-4" aria-hidden="true" />}
+        onClick={() => void actions.saveSettings({ ...settings, language: nextLanguage })}
+      >
+        {t(`topbar.language.${language}`)}
+      </Button>
+
+      <Button
+        icon={<Plus className="h-4 w-4" aria-hidden="true" />}
+        onClick={onNewTask}
+        className="max-[719px]:px-2.5"
+      >
+        {t('topbar.newTask')}
+      </Button>
+    </header>
+  );
+}

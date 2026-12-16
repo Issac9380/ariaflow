@@ -20,6 +20,7 @@
   --bad: #C92A2A;
   --bad-soft: #FBE3E3;
   --focus: #0B7285;
+  --scrim: rgb(0 0 0 / 0.5);
 }
 
 .dark {
@@ -42,6 +43,7 @@
   --bad: #FF7B72;
   --bad-soft: #3A1A1A;
   --focus: #5FD4E3;
+  --scrim: rgb(0 0 0 / 0.5);
 }
 
 @theme inline {
@@ -64,6 +66,7 @@
   --color-bad: var(--bad);
   --color-bad-soft: var(--bad-soft);
   --color-focus: var(--focus);
+  --color-scrim: var(--scrim);
 
   --font-sans: "Outfit Variable", "Microsoft YaHei UI", "PingFang SC", "Noto Sans SC", sans-serif;
 }
@@ -83,9 +86,35 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* 水流进度条的流动动效在“减少动态效果”下关闭 */
+/* 水流进度条：一道高光从左向右流过已下载的部分 */
+@keyframes stream-flow {
+  from {
+    background-position: 0 0;
+  }
+  to {
+    background-position: 48px 0;
+  }
+}
+
+.stream-flow {
+  background-image: linear-gradient(
+    90deg,
+    transparent 35%,
+    color-mix(in oklab, var(--on-stream) 28%, transparent) 50%,
+    transparent 65%
+  );
+  background-size: 48px 100%;
+  background-repeat: repeat-x;
+  animation: stream-flow 1.2s linear infinite;
+}
+
+/* “减少动态效果”下关闭流动和宽度过渡 */
 @media (prefers-reduced-motion: reduce) {
   .stream-flow {
     animation: none !important;
+  }
+
+  .stream-fill {
+    transition: none !important;
   }
 }
