@@ -1,3 +1,4 @@
+import type { TaskRecord, TaskRecords } from './records';
 import type { Aria2Task, StateSnapshot, Task, TaskViews } from './types';
 
 function num(value: string | undefined): number {
@@ -12,12 +13,6 @@ function optionalNum(value: string | undefined): number | null {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
-/** aria2 的时间戳是 Unix 秒；0 或缺失表示未知。 */
-function time(value: string | undefined): number | null {
-  const parsed = optionalNum(value);
-  return parsed === null || parsed <= 0 ? null : parsed;
-}
-
 /** 路径的最后一段，兼容 / 和 \。 */
 export function basename(path: string): string {
   const parts = path.split(/[\\/]/);
@@ -25,8 +20,8 @@ export function basename(path: string): string {
 }
 
 /**
- * 任务名：bittorrent.info.name → 缓存的文件名 → Magnet <前 8 位>… → gid。
- * 磁力链接在拿到元数据前没有 bittorrent，这时用缓存或 infoHash。
+ * 任务名：bittorrent.info.name → 档案里的文件名 → Magnet <前 8 位>… → gid。
+ * 磁力链接在拿到元数据前没有 bittorrent，这时用档案里的名字或 infoHash。
  */
 export function taskName(task: Aria2Task, cached?: string | null): string {
   const torrentName = task.bittorrent?.info?.name;
@@ -36,15 +31,15 @@ export function taskName(task: Aria2Task, cached?: string | null): string {
   return task.gid;
 }
 
-/** aria2 的原始对象 → 界面模型。缺失字段一律取默认值。 */
-export function toTask(task: Aria2Task, cached?: string | null): Task {
+/** aria2 的原始对象 → 界面模型。缺失字段一律取默认值；时间取自档案。 */
+export function toTask(task: Aria2Task, record?: TaskRecord | null): Task {
   const uploadSpeed = num(task.uploadSpeed);
   const isTorrent = Boolean(task.bittorrent) || Boolean(task.infoHash);
 
   return {
     gid: task.gid,
     status: task.status,
-    name: taskName(task, cached),
+    name: taskName(task, record?.name),
     total: num(task.totalLength),
     completed: num(task.completedLength),
     uploaded: num(task.uploadLength),
@@ -57,9 +52,10 @@ export function toTask(task: Aria2Task, cached?: string | null): Task {
       (isTorrent && task.status === 'complete' && uploadSpeed > 0),
     dir: task.dir ?? '',
     errorMessage: task.errorMessage ? task.errorMessage : null,
-    addedOn: time(task.addedOn),
-    completedOn: time(task.completedOn),
+    addedOn: record?.addedAt ?? null,
+    completedOn: record?.finishedAt ?? null,
     isTorrent,
+    hasMetadata: Boolean(task.bittorrent),
     infoHash: task.infoHash ?? null,
   };
 }
@@ -70,37 +66,44 @@ function byFinished(a: Task, b: Task): number {
   return right - left;
 }
 
+function push(views: TaskViews, task: Task): void {
+  switch (task.status) {
+    case 'active':
+      views.downloading.push(task);
+      break;
+    case 'waiting':
+    case 'paused':
+      views.waiting.push(task);
+      break;
+    case 'complete':
+      views.completed.push(task);
+      break;
+    case 'error':
+      views.failed.push(task);
+      break;
+    default:
+      break;
+  }
+}
+
 /**
  * 把快照里的任务分到四个视图：
  * active → 正在下载；waiting / paused → 等待中；complete → 已完成；error → 失败。
  * removed（已从队列移除、只剩记录）不进任何视图。
+ *
+ * 已结束但 aria2 里已经没有的任务（重启之后）从档案恢复。已结束的两个视图按结束时间从新到旧排。
  */
 export function partition(
   snapshot: Pick<StateSnapshot, 'active' | 'waiting' | 'stopped'>,
-  names: Record<string, string> = {},
+  records: TaskRecords = {},
 ): TaskViews {
   const views: TaskViews = { downloading: [], waiting: [], completed: [], failed: [] };
+  const live = new Set<string>();
 
   const collect = (list: Aria2Task[] | undefined): void => {
     for (const raw of list ?? []) {
-      const task = toTask(raw, names[raw.gid]);
-      switch (task.status) {
-        case 'active':
-          views.downloading.push(task);
-          break;
-        case 'waiting':
-        case 'paused':
-          views.waiting.push(task);
-          break;
-        case 'complete':
-          views.completed.push(task);
-          break;
-        case 'error':
-          views.failed.push(task);
-          break;
-        default:
-          break;
-      }
+      live.add(raw.gid);
+      push(views, toTask(raw, records[raw.gid]));
     }
   };
 
@@ -108,10 +111,28 @@ export function partition(
   collect(snapshot.waiting);
   collect(snapshot.stopped);
 
+  for (const [gid, record] of Object.entries(records)) {
+    if (live.has(gid) || record.task === null) continue;
+    push(views, toTask(record.task, record));
+  }
+
   views.completed.sort(byFinished);
   views.failed.sort(byFinished);
 
   return views;
+}
+
+export type SortKey = 'default' | 'name' | 'size';
+
+/** 默认顺序不动；按名称（自然顺序）或大小（从大到小）排。 */
+export function sortTasks(list: Task[], sort: SortKey, locale: string): Task[] {
+  if (sort === 'default') return list;
+  const byName = (a: Task, b: Task): number =>
+    a.name.localeCompare(b.name, locale, { numeric: true, sensitivity: 'base' });
+  const sorted = [...list];
+  if (sort === 'name') sorted.sort(byName);
+  else sorted.sort((a, b) => b.total - a.total || byName(a, b));
+  return sorted;
 }
 
 /** 任务在磁盘上的路径：下载目录 + 任务名。 */

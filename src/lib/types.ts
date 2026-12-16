@@ -23,8 +23,6 @@ export interface Aria2Task {
   dir: string;
   errorCode?: string;
   errorMessage?: string;
-  addedOn?: string;
-  completedOn?: string;
   following?: string;
   belongsTo?: string;
   infoHash?: string;
@@ -93,6 +91,8 @@ export interface Task {
   addedOn: number | null;
   completedOn: number | null;
   isTorrent: boolean;
+  /** 种子已经拿到元数据（aria2 报告了 bittorrent）；只有磁力链接、还没拿到时为 false。 */
+  hasMetadata: boolean;
   infoHash: string | null;
 }
 

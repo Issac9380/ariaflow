@@ -149,8 +149,11 @@ impl Engine {
             .arg("--rpc-max-request-size=32M")
             .arg(format!("--input-file={}", session.display()))
             .arg(format!("--save-session={}", session.display()))
+            // Completed and removed downloads stay out of the session file. aria2
+            // would add them again on the next start and download files the user
+            // has since deleted. AriaFlow keeps those records itself, in
+            // src/lib/records.ts.
             .arg("--save-session-interval=30")
-            .arg("--force-save=true")
             .arg("--seed-time=0")
             .arg(format!(
                 "--max-concurrent-downloads={}",

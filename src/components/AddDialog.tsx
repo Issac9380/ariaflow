@@ -35,7 +35,7 @@ const FIELD =
  * 有无效的行时不提交，逐行指出行号；aria2 拒绝的链接（比如重复）留在输入框里，错误同时进提示条。
  */
 export default function AddDialog({ onClose }: { onClose: () => void }) {
-  const { settings, pushToast } = useEngine();
+  const { settings, pushToast, actions } = useEngine();
   const { t } = useI18n();
   const formId = useId();
 
@@ -136,10 +136,12 @@ export default function AddDialog({ onClose }: { onClose: () => void }) {
     try {
       for (const link of parsed.links) {
         try {
-          await api.rpc('addUri', [
+          const gid = await api.rpc<string>('addUri', [
             [link.uri],
             singleLink && out.trim() ? { ...options, out: out.trim() } : options,
           ]);
+          // 记下原始链接：任务失败后 aria2 不再提供它，重试要靠这条
+          actions.rememberLinks(gid, [link.uri], singleLink && out.trim() ? out.trim() : null);
           added += 1;
         } catch (error) {
           failed.push({ line: link.line, text: link.uri, reason: api.toMessage(error) });

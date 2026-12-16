@@ -19,9 +19,11 @@ import Toast from './components/Toast';
 import Topbar from './components/Topbar';
 import Button from './components/ui/Button';
 import { I18nProvider, useI18n } from './i18n';
-import { EngineProvider, stoppedAtLimit, useEngine } from './lib/store';
+import { sortTasks, type SortKey } from './lib/aria2';
+import { RECORD_LIMIT } from './lib/records';
+import { EngineProvider, useEngine } from './lib/store';
 import { ThemeProvider } from './lib/theme';
-import type { ViewKey } from './lib/types';
+import type { Task, ViewKey } from './lib/types';
 
 const LIST_ICONS = {
   downloading: Download,
@@ -29,6 +31,8 @@ const LIST_ICONS = {
   completed: CircleCheck,
   failed: CircleAlert,
 };
+
+const NO_TASKS: Task[] = [];
 
 export default function App() {
   return (
@@ -53,20 +57,25 @@ function AppFrame() {
 
 function Workspace() {
   const { snapshot, tasks } = useEngine();
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const [view, setView] = useState<ViewKey>('downloading');
   const [query, setQuery] = useState('');
+  const [sort, setSort] = useState<SortKey>('default');
   const [adding, setAdding] = useState(false);
   const [detailGid, setDetailGid] = useState<string | null>(null);
 
   const handleNewTask = (): void => setAdding(true);
 
-  const list = view === 'settings' ? [] : tasks[view];
+  const list = view === 'settings' ? NO_TASKS : tasks[view];
   const filtered = useMemo(() => {
     const keyword = query.trim().toLowerCase();
-    if (!keyword) return list;
-    return list.filter((task) => task.name.toLowerCase().includes(keyword));
-  }, [list, query]);
+    const matched = keyword
+      ? list.filter((task) => task.name.toLowerCase().includes(keyword))
+      : list;
+    return sortTasks(matched, sort, language);
+  }, [list, query, sort, language]);
+
+  const finishedCount = tasks.completed.length + tasks.failed.length;
 
   // 任务被删除后详情面板跟着关掉
   const detailTask = useMemo(() => {
@@ -123,9 +132,9 @@ function Workspace() {
 
     return (
       <>
-        {(view === 'completed' || view === 'failed') && stoppedAtLimit(snapshot) && (
+        {(view === 'completed' || view === 'failed') && finishedCount >= RECORD_LIMIT && (
           <p className="shrink-0 border-b border-line px-4 py-2 text-[12px] text-text-3">
-            {t('list.stoppedLimit')}
+            {t('list.recordLimit')}
           </p>
         )}
         <ul aria-label={t(`nav.${view}`)} className="min-h-0 flex-1 overflow-y-auto">
@@ -147,6 +156,8 @@ function Workspace() {
           query={query}
           onQuery={setQuery}
           onNewTask={handleNewTask}
+          sort={view === 'settings' ? undefined : sort}
+          onSort={view === 'settings' ? undefined : setSort}
         />
         <main className="flex min-h-0 flex-1 flex-col bg-surface">{body()}</main>
       </div>

@@ -1,6 +1,8 @@
 @import "tailwindcss";
 
 :root {
+  /* 原生滚动条、输入框等跟随主题 */
+  color-scheme: light;
   --bg: #F3F6F7;
   --rail: #E9EFF1;
   --surface: #FFFFFF;
@@ -24,6 +26,7 @@
 }
 
 .dark {
+  color-scheme: dark;
   --bg: #0D181C;
   --rail: #0A1215;
   --surface: #122127;

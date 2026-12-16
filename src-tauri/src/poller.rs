@@ -26,8 +26,6 @@ const KEYS: &[&str] = &[
     "dir",
     "errorCode",
     "errorMessage",
-    "addedOn",
-    "completedOn",
     "following",
     "belongsTo",
     "infoHash",

@@ -51,7 +51,8 @@
 
 ### 7.1 进程模型
 
-- `AriaFlow.exe`（Tauri 主进程，Rust）启动时拉起 `aria2c.exe` 子进程。参数：`--enable-rpc`、`--rpc-listen-all=false`、`--rpc-listen-port=<空闲端口>`、`--rpc-secret=<随机 32 位十六进制>`、`--rpc-max-request-size=32M`、`--dir=<下载目录>`、`--input-file` 和 `--save-session` 指向同一个会话文件、`--save-session-interval=30`、`--force-save=true`、`--seed-time=0`、`--max-concurrent-downloads=5`、`--max-connection-per-server=16`、`--split=16`、`--continue`、`--log`。
+- `AriaFlow.exe`（Tauri 主进程，Rust）启动时拉起 `aria2c.exe` 子进程。参数：`--enable-rpc`、`--rpc-listen-all=false`、`--rpc-listen-port=<空闲端口>`、`--rpc-secret=<随机 32 位十六进制>`、`--rpc-max-request-size=32M`、`--dir=<下载目录>`、`--input-file` 和 `--save-session` 指向同一个会话文件、`--save-session-interval=30`、`--seed-time=0`、`--max-concurrent-downloads=5`、`--max-connection-per-server=16`、`--split=16`、`--continue`、`--log`。
+- 不传 `--force-save`：已完成和已移除的任务不进会话文件，重启后不会被重新下载。AriaFlow 自己记已结束的任务（出现时间、结束时间、原始链接、结束时的状态），存在本地存储里，最多 500 条；重启后“已完成”和“失败”两个列表从这里恢复。aria2 1.37 不报告添加和完成时间，这两个时间由 AriaFlow 记。
 - 退出时先调用 `aria2.shutdown`，等它存好会话后退出，最多等 6 秒，没退出就强制结束。
 - 更新安装前先做同样的事：安装包下载完成后，前端调用 `prepare_update` 命令停掉 aria2，再启动安装器。Windows 上更新器启动安装器后直接结束进程，不经过正常退出流程；下载安装包期间下载任务照常进行。
 - aria2c 放进一个 Windows 作业对象（kill-on-close）：AriaFlow 崩溃、被强行结束或直接退出时，系统连带结束 aria2c，不留后台进程。

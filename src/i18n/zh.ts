@@ -19,8 +19,12 @@ export const zh = {
   'topbar.language.zh': '中文',
   'topbar.language.en': 'English',
   'topbar.newTask': '新建任务',
+  'topbar.sort': '排序',
+  'topbar.sort.default': '默认',
+  'topbar.sort.name': '名称',
+  'topbar.sort.size': '大小',
 
-  'list.stoppedLimit': '只显示最近 200 条已结束的任务',
+  'list.recordLimit': '只保留最近 500 条已结束的任务',
   'list.connecting': '正在连接引擎',
 
   'task.pause': '暂停',

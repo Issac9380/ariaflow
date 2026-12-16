@@ -1,10 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { partition, taskName, toTask } from "./aria2";
-import type { Aria2Task, StateSnapshot } from "./types";
+import { partition, sortTasks, taskName, toTask } from "./aria2";
+import type { TaskRecord, TaskRecords } from "./records";
+import type { Aria2Task, StateSnapshot, Task } from "./types";
 
 /** 按 aria2 的原始载荷构造，缺的字段就是真的缺。 */
 function raw(fields: Partial<Aria2Task>): Aria2Task {
   return fields as Aria2Task;
+}
+
+function record(fields: Partial<TaskRecord> = {}): TaskRecord {
+  return { addedAt: 0, finishedAt: null, name: null, uris: [], out: null, task: null, ...fields };
 }
 
 const minimal: Aria2Task = raw({ gid: "2089b05ecca3d829", status: "active" });
@@ -28,6 +33,7 @@ describe("toTask", () => {
     expect(task.addedOn).toBeNull();
     expect(task.completedOn).toBeNull();
     expect(task.isTorrent).toBe(false);
+    expect(task.hasMetadata).toBe(false);
     expect(task.infoHash).toBeNull();
   });
 
@@ -42,8 +48,6 @@ describe("toTask", () => {
       connections: "8",
       numSeeders: "12",
       dir: "C:\\Users\\Issac\\Downloads",
-      addedOn: "1700000000",
-      completedOn: "0",
     });
     expect(task.total).toBe(3_400_000_000);
     expect(task.completed).toBe(2_100_000_000);
@@ -53,8 +57,6 @@ describe("toTask", () => {
     expect(task.connections).toBe(8);
     expect(task.seeders).toBe(12);
     expect(task.dir).toBe("C:\\Users\\Issac\\Downloads");
-    expect(task.addedOn).toBe(1_700_000_000);
-    expect(task.completedOn).toBeNull();
   });
 
   it("字段不是数字时取 0", () => {
@@ -64,21 +66,30 @@ describe("toTask", () => {
     expect(task.seeders).toBeNull();
   });
 
-  it("没有 bittorrent 时名字回退到缓存的文件名", () => {
-    expect(toTask(minimal, "ubuntu-24.04.1-desktop-amd64.iso").name).toBe("ubuntu-24.04.1-desktop-amd64.iso");
+  it("时间取自档案", () => {
+    const task = toTask(minimal, record({ addedAt: 1700, finishedAt: 1900 }));
+    expect(task.addedOn).toBe(1700);
+    expect(task.completedOn).toBe(1900);
   });
 
-  it("没有名字也没有缓存时回退到 gid", () => {
+  it("没有 bittorrent 时名字回退到档案里的文件名", () => {
+    expect(toTask(minimal, record({ name: "ubuntu-24.04.1-desktop-amd64.iso" })).name).toBe(
+      "ubuntu-24.04.1-desktop-amd64.iso",
+    );
+  });
+
+  it("没有名字也没有档案时回退到 gid", () => {
     expect(taskName(minimal)).toBe("2089b05ecca3d829");
   });
 
   it("有 bittorrent.info.name 时用名字", () => {
     const task = toTask(
       { ...minimal, bittorrent: { info: { name: "ubuntu-24.04.1.iso" }, mode: "multi" } },
-      "ignored.bin",
+      record({ name: "ignored.bin" }),
     );
     expect(task.name).toBe("ubuntu-24.04.1.iso");
     expect(task.isTorrent).toBe(true);
+    expect(task.hasMetadata).toBe(true);
   });
 
   it("只有 infoHash 时显示 Magnet", () => {
@@ -86,6 +97,7 @@ describe("toTask", () => {
     expect(task.name).toBe("Magnet 01234567…");
     expect(task.infoHash).toBe("0123456789abcdef0123456789abcdef01234567");
     expect(task.isTorrent).toBe(true);
+    expect(task.hasMetadata).toBe(false);
   });
 
   it("做种中的任务 seeding 为 true", () => {
@@ -132,9 +144,9 @@ describe("partition", () => {
     active: [raw({ gid: "a", status: "active", totalLength: "100", completedLength: "50", downloadSpeed: "10" })],
     waiting: [raw({ gid: "w", status: "waiting" }), raw({ gid: "p", status: "paused" })],
     stopped: [
-      raw({ gid: "c1", status: "complete", completedOn: "100" }),
-      raw({ gid: "c2", status: "complete", completedOn: "300" }),
-      raw({ gid: "e", status: "error", errorMessage: "Network problem", completedOn: "200" }),
+      raw({ gid: "c1", status: "complete" }),
+      raw({ gid: "c2", status: "complete" }),
+      raw({ gid: "e", status: "error", errorMessage: "Network problem" }),
       raw({ gid: "r", status: "removed" }),
     ],
   };
@@ -143,7 +155,7 @@ describe("partition", () => {
     const views = partition(snapshot);
     expect(views.downloading.map((task) => task.gid)).toEqual(["a"]);
     expect(views.waiting.map((task) => task.gid)).toEqual(["w", "p"]);
-    expect(views.completed.map((task) => task.gid)).toEqual(["c2", "c1"]);
+    expect(views.completed.map((task) => task.gid).sort()).toEqual(["c1", "c2"]);
     expect(views.failed.map((task) => task.gid)).toEqual(["e"]);
   });
 
@@ -153,13 +165,84 @@ describe("partition", () => {
     expect(all.map((task) => task.gid)).not.toContain("r");
   });
 
-  it("用缓存的文件名", () => {
-    const views = partition(snapshot, { a: "ubuntu.iso" });
+  it("用档案里的文件名", () => {
+    const views = partition(snapshot, { a: record({ name: "ubuntu.iso" }) });
     expect(views.downloading[0].name).toBe("ubuntu.iso");
   });
 
+  it("已结束的任务按结束时间从新到旧排", () => {
+    const records: TaskRecords = {
+      c1: record({ addedAt: 10, finishedAt: 100 }),
+      c2: record({ addedAt: 20, finishedAt: 300 }),
+      e: record({ addedAt: 5, finishedAt: 200 }),
+    };
+    const views = partition(snapshot, records);
+    expect(views.completed.map((task) => task.gid)).toEqual(["c2", "c1"]);
+    expect(views.completed[0].completedOn).toBe(300);
+  });
+
+  it("aria2 里已经没有的已结束任务从档案恢复", () => {
+    const records: TaskRecords = {
+      old: record({
+        name: "old.iso",
+        addedAt: 1,
+        finishedAt: 50,
+        task: raw({ gid: "old", status: "complete", totalLength: "10", completedLength: "10", dir: "D:\\x" }),
+      }),
+      gone: record({
+        addedAt: 2,
+        finishedAt: 60,
+        task: raw({ gid: "gone", status: "error", errorMessage: "Resource not found" }),
+      }),
+      live: record(),
+    };
+    const views = partition({ active: [], waiting: [], stopped: [] }, records);
+    expect(views.completed.map((task) => task.gid)).toEqual(["old"]);
+    expect(views.completed[0]).toMatchObject({ name: "old.iso", total: 10, dir: "D:\\x", completedOn: 50 });
+    expect(views.failed.map((task) => task.gid)).toEqual(["gone"]);
+    expect(views.failed[0].errorMessage).toBe("Resource not found");
+  });
+
+  it("aria2 里还活着的任务以 aria2 为准，档案里的存档不重复出现", () => {
+    const records: TaskRecords = {
+      e: record({ addedAt: 1, finishedAt: 50, task: raw({ gid: "e", status: "error", errorMessage: "old" }) }),
+    };
+    const views = partition(snapshot, records);
+    expect(views.failed.map((task) => task.gid)).toEqual(["e"]);
+    expect(views.failed[0].errorMessage).toBe("Network problem");
+  });
+
   it("空快照得到四个空列表", () => {
-    const views = partition({ active: [], waiting: [], stopped: [] });
-    expect(views).toEqual({ downloading: [], waiting: [], completed: [], failed: [] });
+    expect(partition({ active: [], waiting: [], stopped: [] })).toEqual({
+      downloading: [],
+      waiting: [],
+      completed: [],
+      failed: [],
+    });
+  });
+});
+
+describe("sortTasks", () => {
+  const list: Task[] = [
+    { ...toTask(minimal), gid: "b", name: "file10.iso", total: 10 },
+    { ...toTask(minimal), gid: "a", name: "file2.iso", total: 300 },
+    { ...toTask(minimal), gid: "c", name: "File1.iso", total: 200 },
+  ];
+
+  it("默认顺序原样返回", () => {
+    expect(sortTasks(list, "default", "en")).toBe(list);
+  });
+
+  it("按名称排，数字按数值、忽略大小写", () => {
+    expect(sortTasks(list, "name", "en").map((task) => task.gid)).toEqual(["c", "a", "b"]);
+  });
+
+  it("按大小从大到小排", () => {
+    expect(sortTasks(list, "size", "en").map((task) => task.gid)).toEqual(["a", "c", "b"]);
+  });
+
+  it("不改动原数组", () => {
+    sortTasks(list, "name", "en");
+    expect(list.map((task) => task.gid)).toEqual(["b", "a", "c"]);
   });
 });

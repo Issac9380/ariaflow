@@ -1,7 +1,9 @@
 import { Languages, Monitor, Moon, Plus, Search, Sun, X } from 'lucide-react';
 import { useI18n } from '../i18n';
+import type { SortKey } from '../lib/aria2';
 import { useEngine } from '../lib/store';
 import type { Settings, ViewKey } from '../lib/types';
+import SortMenu from './SortMenu';
 import Button from './ui/Button';
 import IconButton from './ui/IconButton';
 import Input from './ui/Input';
@@ -20,10 +22,21 @@ interface TopbarProps {
   query: string;
   onQuery: (value: string) => void;
   onNewTask: () => void;
+  /** 列表的排序方式和修改回调；设置页没有列表，不传。 */
+  sort?: SortKey;
+  onSort?: (value: SortKey) => void;
 }
 
-/** 顶栏：视图标题、搜索框、主题、语言、“新建任务”主按钮。 */
-export default function Topbar({ view, count, query, onQuery, onNewTask }: TopbarProps) {
+/** 顶栏：视图标题、搜索框、排序、主题、语言、“新建任务”主按钮。 */
+export default function Topbar({
+  view,
+  count,
+  query,
+  onQuery,
+  onNewTask,
+  sort,
+  onSort,
+}: TopbarProps) {
   const { settings, actions } = useEngine();
   const { t, language } = useI18n();
 
@@ -53,15 +66,20 @@ export default function Topbar({ view, count, query, onQuery, onNewTask }: Topba
         className="w-64 max-[719px]:w-40"
       />
 
+      {sort && onSort && <SortMenu value={sort} onChange={onSort} />}
+
+      {/* 主题和语言随手就切，保存时不弹提示；窗口窄时只留图标 */}
       <Button
         variant="ghost"
         size="sm"
         aria-label={t('topbar.theme')}
         title={t('topbar.theme')}
         icon={<ThemeIcon className="h-4 w-4" aria-hidden="true" />}
-        onClick={() => void actions.saveSettings({ ...settings, theme: NEXT_THEME[settings.theme] })}
+        onClick={() =>
+          void actions.saveSettings({ ...settings, theme: NEXT_THEME[settings.theme] }, true)
+        }
       >
-        {t(`topbar.theme.${settings.theme}`)}
+        <span className="max-[1040px]:hidden">{t(`topbar.theme.${settings.theme}`)}</span>
       </Button>
 
       <Button
@@ -70,9 +88,9 @@ export default function Topbar({ view, count, query, onQuery, onNewTask }: Topba
         aria-label={t('topbar.language')}
         title={t('topbar.language')}
         icon={<Languages className="h-4 w-4" aria-hidden="true" />}
-        onClick={() => void actions.saveSettings({ ...settings, language: nextLanguage })}
+        onClick={() => void actions.saveSettings({ ...settings, language: nextLanguage }, true)}
       >
-        {t(`topbar.language.${language}`)}
+        <span className="max-[1040px]:hidden">{t(`topbar.language.${language}`)}</span>
       </Button>
 
       <Button

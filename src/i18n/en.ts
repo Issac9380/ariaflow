@@ -21,8 +21,12 @@ export const en: Record<keyof typeof zh, string> = {
   'topbar.language.zh': '中文',
   'topbar.language.en': 'English',
   'topbar.newTask': 'New task',
+  'topbar.sort': 'Sort',
+  'topbar.sort.default': 'Default',
+  'topbar.sort.name': 'Name',
+  'topbar.sort.size': 'Size',
 
-  'list.stoppedLimit': 'Showing only the 200 most recent finished tasks',
+  'list.recordLimit': 'Only the 500 most recent finished tasks are kept',
   'list.connecting': 'Connecting to the engine',
 
   'task.pause': 'Pause',

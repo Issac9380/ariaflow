@@ -151,7 +151,7 @@ export default function TaskRow({ task, onDetail }: TaskRowProps) {
       </IconButton>,
     );
   }
-  if (task.status === 'error' && !task.isTorrent) {
+  if (task.status === 'error' && !task.hasMetadata) {
     buttons.push(
       <IconButton
         key="retry"
