@@ -1,0 +1,91 @@
+@import "tailwindcss";
+
+:root {
+  --bg: #F3F6F7;
+  --rail: #E9EFF1;
+  --surface: #FFFFFF;
+  --surface-2: #F7FAFA;
+  --line: #D8E2E6;
+  --text: #0F2027;
+  --text-2: #4E636C;
+  --text-3: #5E737C;
+  --stream: #0E8FA3;
+  --stream-strong: #0B7285;
+  --on-stream: #FFFFFF;
+  --stream-soft: #D5F0F4;
+  --upload: #C96A0A;
+  --upload-soft: #FBE8D5;
+  --good: #2B8A3E;
+  --warn: #C26A00;
+  --bad: #C92A2A;
+  --bad-soft: #FBE3E3;
+  --focus: #0B7285;
+}
+
+.dark {
+  --bg: #0D181C;
+  --rail: #0A1215;
+  --surface: #122127;
+  --surface-2: #172A31;
+  --line: #1F343C;
+  --text: #E7F0F2;
+  --text-2: #93A9B1;
+  --text-3: #7F96A0;
+  --stream: #35C3D6;
+  --stream-strong: #35C3D6;
+  --on-stream: #062A31;
+  --stream-soft: #12333A;
+  --upload: #F2A33A;
+  --upload-soft: #33260F;
+  --good: #5CC46B;
+  --warn: #F2A33A;
+  --bad: #FF7B72;
+  --bad-soft: #3A1A1A;
+  --focus: #5FD4E3;
+}
+
+@theme inline {
+  --color-bg: var(--bg);
+  --color-rail: var(--rail);
+  --color-surface: var(--surface);
+  --color-surface-2: var(--surface-2);
+  --color-line: var(--line);
+  --color-text: var(--text);
+  --color-text-2: var(--text-2);
+  --color-text-3: var(--text-3);
+  --color-stream: var(--stream);
+  --color-stream-strong: var(--stream-strong);
+  --color-on-stream: var(--on-stream);
+  --color-stream-soft: var(--stream-soft);
+  --color-upload: var(--upload);
+  --color-upload-soft: var(--upload-soft);
+  --color-good: var(--good);
+  --color-warn: var(--warn);
+  --color-bad: var(--bad);
+  --color-bad-soft: var(--bad-soft);
+  --color-focus: var(--focus);
+
+  --font-sans: "Outfit Variable", "Microsoft YaHei UI", "PingFang SC", "Noto Sans SC", sans-serif;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+  }
+
+  body {
+    background-color: var(--bg);
+    color: var(--text);
+  }
+}
+
+@utility tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* 水流进度条的流动动效在“减少动态效果”下关闭 */
+@media (prefers-reduced-motion: reduce) {
+  .stream-flow {
+    animation: none !important;
+  }
+}
