@@ -157,11 +157,56 @@ pub fn open_path(
         return Err(format!("path is outside the download directory: {path}"));
     }
     if reveal {
-        app.opener().reveal_item_in_dir(&path)
+        app.opener()
+            .reveal_item_in_dir(&path)
+            .map_err(|err| err.to_string())
     } else {
-        app.opener().open_path(path, None::<&str>)
+        shell_open(&path)
     }
-    .map_err(|err| err.to_string())
+}
+
+/// 用系统默认程序打开文件。
+///
+/// 直接调 `ShellExecuteW`：立即返回，失败时带系统错误码。插件的 `open_path`
+/// 会先起一个隐藏的 PowerShell 去打开，慢半秒，而且它后来有没有成功调用方不知道。
+#[cfg(windows)]
+fn shell_open(path: &str) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    let wide = |text: &str| -> Vec<u16> {
+        std::ffi::OsStr::new(text)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect()
+    };
+    let verb = wide("open");
+    let file = wide(path);
+
+    // SAFETY: 两个字符串都以 NUL 结尾，调用期间不被修改；其余参数为空指针。
+    let result = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            verb.as_ptr(),
+            file.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+
+    // 大于 32 是成功；小于等于 32 是错误码
+    if result as isize > 32 {
+        Ok(())
+    } else {
+        Err(format!("cannot open {path}: system error {}", result as isize))
+    }
+}
+
+#[cfg(not(windows))]
+fn shell_open(path: &str) -> Result<(), String> {
+    tauri_plugin_opener::open_path(path, None::<&str>).map_err(|err| err.to_string())
 }
 
 #[tauri::command]
@@ -236,5 +281,16 @@ mod tests {
         assert_eq!(base64_encode(b"foob"), "Zm9vYg==");
         assert_eq!(base64_encode(b"fooba"), "Zm9vYmE=");
         assert_eq!(base64_encode(b"foobar"), "Zm9vYmFy");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn opening_a_missing_file_reports_the_system_error() {
+        let path = "Z:\\ariaflow-does-not-exist.zzz";
+        let error = super::shell_open(path).unwrap_err();
+        assert!(
+            error.starts_with("cannot open Z:\\ariaflow-does-not-exist.zzz: system error "),
+            "{error}"
+        );
     }
 }
