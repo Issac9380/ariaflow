@@ -25,11 +25,6 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"
 reqwest = { version = "0.12", default-features = false, features = ["json"] }
 uuid = { version = "1", features = ["v4"] }
 
-[lints.cargo]
-# reqwest 和 tauri-plugin-single-instance 是跨任务接口的一部分，Task 2 的后端才会用到；
-# 骨架阶段的 lib.rs 用不到它们，cargo 会按 unused_dependencies 报警，这里先放行。
-unused_dependencies = "allow"
-
 [profile.release]
 codegen-units = 1
 lto = true
