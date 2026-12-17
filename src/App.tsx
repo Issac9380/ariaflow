@@ -56,7 +56,7 @@ function AppFrame() {
 }
 
 function Workspace() {
-  const { snapshot, tasks } = useEngine();
+  const { snapshot, tasks, actions } = useEngine();
   const { t, language } = useI18n();
   const [view, setView] = useState<ViewKey>('downloading');
   const [query, setQuery] = useState('');
@@ -89,7 +89,7 @@ function Workspace() {
       return <SettingsView />;
     }
 
-    if (!snapshot) {
+    if (!snapshot || snapshot.starting) {
       return (
         <EmptyState
           icon={<LoaderCircle className="h-8 w-8 animate-spin motion-reduce:animate-none" aria-hidden="true" />}
@@ -98,7 +98,14 @@ function Workspace() {
       );
     }
 
-    if (!snapshot.connected) return <EngineOffline reason={snapshot.error} />;
+    if (!snapshot.connected) {
+      return (
+        <EngineOffline
+          reason={snapshot.error}
+          onRetry={actions.restartEngine}
+        />
+      );
+    }
 
     if (filtered.length === 0) {
       if (query.trim()) {
@@ -161,6 +168,7 @@ function Workspace() {
           query={query}
           onQuery={setQuery}
           onNewTask={handleNewTask}
+          newTaskDisabled={!snapshot || snapshot.starting}
           sort={view === 'settings' ? undefined : sort}
           onSort={view === 'settings' ? undefined : setSort}
         />

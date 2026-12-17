@@ -6,6 +6,7 @@ use serde_json::{json, Value};
 use std::net::TcpListener;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -42,10 +43,26 @@ const ALLOWED_METHODS: &[&str] = &[
     "getVersion",
 ];
 
-const READY_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long one attempt waits for the first RPC answer. A cold start can take
+/// far longer than a warm one, because antivirus software scans the new
+/// `aria2c.exe` before it is allowed to run.
+const READY_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long each attempt after the first waits. A retry is not a cold start,
+/// and an aria2 that never answers must not keep the app "connecting" for
+/// long: three full waits would take a minute and a half.
+const RETRY_TIMEOUT: Duration = Duration::from_secs(10);
 const READY_INTERVAL: Duration = Duration::from_millis(200);
-/// How often a start is retried when aria2 exits before it is ready.
+/// How long one readiness probe may take, so that the wait stays responsive
+/// to the deadline and to a cancelled start.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
+/// How often a wait checks for an exit or a cancellation while a probe is
+/// still in flight.
+const POLL_INTERVAL: Duration = Duration::from_millis(50);
+/// How often a start is retried when aria2 exits before it is ready, or does
+/// not answer in time.
 const START_ATTEMPTS: usize = 3;
+/// Why a start was given up: the app is shutting down.
+const CANCELLED: &str = "the start was cancelled";
 /// A log larger than this is emptied at start.
 const LOG_LIMIT: u64 = 5 * 1024 * 1024;
 // aria2 answers `aria2.shutdown` at once and exits about three seconds later,
@@ -117,8 +134,9 @@ struct ChildState {
 /// Why one attempt to start aria2 failed.
 struct StartError {
     message: String,
-    /// aria2 exited by itself, which is what happens when the port is taken.
-    /// Another attempt gets a new port and a new secret.
+    /// The attempt is worth repeating with a new port and a new secret: aria2
+    /// exited by itself, which is what happens when the port is taken, or it
+    /// stayed silent past the deadline, which is what a slow first scan does.
     retry: bool,
 }
 
@@ -128,6 +146,25 @@ impl StartError {
             message,
             retry: false,
         }
+    }
+}
+
+/// How one readiness probe ended.
+enum Probe {
+    /// aria2 answered.
+    Answered(Value),
+    /// aria2 exited.
+    Exited,
+    /// The start was cancelled.
+    Cancelled,
+    /// Nothing answered.
+    Silent,
+}
+
+/// Completes once `done` reports true, checking every [`POLL_INTERVAL`].
+async fn wait_until(mut done: impl FnMut() -> bool) {
+    while !done() {
+        tokio::time::sleep(POLL_INTERVAL).await;
     }
 }
 
@@ -159,7 +196,13 @@ impl Engine {
     /// Starts `aria2c` on a free loopback port and waits until it answers RPC.
     ///
     /// `data_dir` holds the session file and the log; it is created when missing.
-    pub fn start(settings: &Settings, data_dir: &Path) -> Result<Engine, String> {
+    /// `cancel` is checked before every attempt and while waiting; the caller
+    /// sets it when the app is shutting down.
+    pub fn start(
+        settings: &Settings,
+        data_dir: &Path,
+        cancel: &AtomicBool,
+    ) -> Result<Engine, String> {
         std::fs::create_dir_all(data_dir)
             .map_err(|err| format!("failed to create {}: {err}", data_dir.display()))?;
         let session = data_dir.join("session.txt");
@@ -170,27 +213,19 @@ impl Engine {
         }
         let log = data_dir.join("aria2.log");
         truncate_large_log(&log);
-        let exe = aria2c_path()?;
-        let client = build_client()?;
-
-        let mut last = String::new();
-        for _ in 0..START_ATTEMPTS {
-            match Engine::spawn(&exe, &client, settings, &session, &log) {
-                Ok(engine) => return Ok(engine),
-                Err(error) if error.retry => last = error.message,
-                Err(error) => return Err(error.message),
-            }
-        }
-        Err(last)
+        start_with(&aria2c_path()?, settings, &session, &log, cancel)
     }
 
-    /// One attempt: a new port and secret, then wait for the first answer.
+    /// One attempt: a new port and secret, then wait for the first answer,
+    /// for at most `timeout`.
     fn spawn(
         exe: &Path,
         client: &reqwest::Client,
         settings: &Settings,
         session: &Path,
         log: &Path,
+        cancel: &AtomicBool,
+        timeout: Duration,
     ) -> Result<Engine, StartError> {
         let port = free_port().map_err(StartError::fatal)?;
         let secret = uuid::Uuid::new_v4().simple().to_string();
@@ -256,14 +291,36 @@ impl Engine {
             #[cfg(windows)]
             _job: job,
         };
-        engine.wait_until_ready(log)?;
+        engine.wait_until_ready_for(log, cancel, timeout)?;
         Ok(engine)
     }
 
     /// Forwards one JSON-RPC call. The RPC secret is added here and never
     /// leaves this process; the caller is responsible for the whitelist.
     pub async fn call(&self, method: &str, params: Vec<Value>) -> Result<Value, String> {
-        post(&self.client, &self.url, &self.secret, method, params).await
+        self.call_with_timeout(method, params, None).await
+    }
+
+    /// The same call with a deadline of its own.
+    pub async fn call_with_timeout(
+        &self,
+        method: &str,
+        params: Vec<Value>,
+        timeout: Option<Duration>,
+    ) -> Result<Value, String> {
+        post(&self.client, &self.url, &self.secret, method, params, timeout).await
+    }
+
+    /// Whether the child is alive and answers the call the poller makes
+    /// first, within a short time. A restart asks this before it ends a
+    /// running engine: the offline screen can come from one failed poll
+    /// while aria2 is fine.
+    pub async fn is_healthy(&self) -> bool {
+        self.info().running
+            && self
+                .call_with_timeout("aria2.getGlobalStat", vec![], Some(PROBE_TIMEOUT))
+                .await
+                .is_ok()
     }
 
     pub fn info(&self) -> EngineInfo {
@@ -300,44 +357,76 @@ impl Engine {
         self.kill();
     }
 
-    /// Waits for the first RPC answer and records the version. `Err` means the
-    /// child is gone; the engine is dropped on the way out.
-    fn wait_until_ready(&mut self, log: &Path) -> Result<(), StartError> {
-        let deadline = Instant::now() + READY_TIMEOUT;
+    /// Waits for the first RPC answer and records the version, for at most
+    /// `timeout`. `Err` means the child is gone; the engine is dropped on the
+    /// way out.
+    fn wait_until_ready_for(
+        &mut self,
+        log: &Path,
+        cancel: &AtomicBool,
+        timeout: Duration,
+    ) -> Result<(), StartError> {
+        let deadline = Instant::now() + timeout;
         loop {
-            let answer = tauri::async_runtime::block_on(post(
-                &self.client,
-                &self.url,
-                &self.secret,
-                "aria2.getVersion",
-                vec![],
-            ));
-            if let Ok(value) = answer {
-                self.version = value
-                    .get("version")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_string();
-                return Ok(());
+            match tauri::async_runtime::block_on(self.probe(cancel)) {
+                Probe::Answered(value) => {
+                    self.version = value
+                        .get("version")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string();
+                    return Ok(());
+                }
+                Probe::Exited => {
+                    return Err(StartError {
+                        message: format!(
+                            "aria2 exited before it was ready; see {}",
+                            log.display()
+                        ),
+                        retry: true,
+                    });
+                }
+                Probe::Cancelled => {
+                    self.kill();
+                    return Err(StartError::fatal(CANCELLED.to_string()));
+                }
+                Probe::Silent => {}
             }
-            if self.lock_child().poll() {
+            if Instant::now() >= deadline {
+                self.kill();
                 return Err(StartError {
                     message: format!(
-                        "aria2 exited before it was ready; see {}",
+                        "aria2 did not answer within {} seconds; see {}",
+                        timeout.as_secs(),
                         log.display()
                     ),
                     retry: true,
                 });
             }
-            if Instant::now() >= deadline {
-                self.kill();
-                return Err(StartError::fatal(format!(
-                    "aria2 did not answer within {} seconds; see {}",
-                    READY_TIMEOUT.as_secs(),
-                    log.display()
-                )));
-            }
             std::thread::sleep(READY_INTERVAL);
+        }
+    }
+
+    /// One readiness probe, abandoned as soon as aria2 exits or the start is
+    /// cancelled. A probe against a port nothing listens on can hang until its
+    /// deadline on a machine whose VPN filters loopback, and neither a failed
+    /// start nor a quit should wait for that.
+    async fn probe(&self, cancel: &AtomicBool) -> Probe {
+        let answer = post(
+            &self.client,
+            &self.url,
+            &self.secret,
+            "aria2.getVersion",
+            vec![],
+            Some(PROBE_TIMEOUT),
+        );
+        tokio::select! {
+            answer = answer => match answer {
+                Ok(value) => Probe::Answered(value),
+                Err(_) => Probe::Silent,
+            },
+            _ = wait_until(|| self.lock_child().poll()) => Probe::Exited,
+            _ = wait_until(|| cancel.load(Ordering::SeqCst)) => Probe::Cancelled,
         }
     }
 
@@ -354,6 +443,47 @@ impl Engine {
         self.child
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
+/// The attempts of [`Engine::start`], with the executable and the files given.
+fn start_with(
+    exe: &Path,
+    settings: &Settings,
+    session: &Path,
+    log: &Path,
+    cancel: &AtomicBool,
+) -> Result<Engine, String> {
+    let client = build_client()?;
+    let mut last = String::new();
+    for attempt in 0..START_ATTEMPTS {
+        if cancel.load(Ordering::SeqCst) {
+            return Err(CANCELLED.to_string());
+        }
+        match Engine::spawn(
+            exe,
+            &client,
+            settings,
+            session,
+            log,
+            cancel,
+            attempt_timeout(attempt),
+        ) {
+            Ok(engine) => return Ok(engine),
+            Err(error) if error.retry => last = error.message,
+            Err(error) => return Err(error.message),
+        }
+    }
+    Err(format!("{last} (after {START_ATTEMPTS} attempts)"))
+}
+
+/// How long attempt number `attempt`, counted from 0, waits for the first
+/// answer: the full wait once, a shorter one for every retry.
+fn attempt_timeout(attempt: usize) -> Duration {
+    if attempt == 0 {
+        READY_TIMEOUT
+    } else {
+        RETRY_TIMEOUT
     }
 }
 
@@ -474,17 +604,17 @@ async fn post(
     secret: &str,
     method: &str,
     params: Vec<Value>,
+    timeout: Option<Duration>,
 ) -> Result<Value, String> {
     let mut all = Vec::with_capacity(params.len() + 1);
     all.push(Value::String(format!("token:{secret}")));
     all.extend(params);
     let body = json!({ "jsonrpc": "2.0", "id": "af", "method": method, "params": all });
-    let response = client
-        .post(url)
-        .json(&body)
-        .send()
-        .await
-        .map_err(|err| err.to_string())?;
+    let mut request = client.post(url).json(&body);
+    if let Some(timeout) = timeout {
+        request = request.timeout(timeout);
+    }
+    let response = request.send().await.map_err(|err| err.to_string())?;
     let status = response.status();
     let text = response.text().await.map_err(|err| err.to_string())?;
     let value: Value = serde_json::from_str(&text).map_err(|err| {
@@ -506,6 +636,10 @@ async fn post(
 fn build_client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .timeout(REQUEST_TIMEOUT)
+        // The engine always listens on loopback. A system proxy must never be
+        // asked to reach it, or a VPN that turns one on would cut the app off
+        // from its own engine.
+        .no_proxy()
         .build()
         .map_err(|err| format!("failed to create the HTTP client: {err}"))
 }
@@ -703,5 +837,223 @@ mod tests {
         std::fs::write(&log, vec![b'x'; LOG_LIMIT as usize + 1]).unwrap();
         truncate_large_log(&log);
         assert_eq!(std::fs::metadata(&log).unwrap().len(), 0);
+    }
+
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    /// A process that stays alive for about 30 seconds.
+    fn long_lived_child() -> Child {
+        let mut command = Command::new("cmd.exe");
+        command
+            .args(["/c", "ping", "-n", "30", "127.0.0.1"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x0800_0000);
+        }
+        command.spawn().expect("spawn cmd.exe")
+    }
+
+    /// An engine that probes `port`, with a child that is still running.
+    fn engine_probing(port: u16) -> Engine {
+        let child = long_lived_child();
+        #[cfg(windows)]
+        let job = job::Job::attach(&child);
+        Engine {
+            client: build_client().unwrap(),
+            url: format!("http://127.0.0.1:{port}/jsonrpc"),
+            secret: "secret".to_string(),
+            version: String::new(),
+            port,
+            child: Mutex::new(ChildState {
+                child,
+                exited: false,
+            }),
+            #[cfg(windows)]
+            _job: job,
+        }
+    }
+
+    /// Answers every request the way aria2 answers `getVersion`.
+    fn aria2_that_answers() -> (u16, std::thread::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let mut request = [0u8; 4096];
+                let _ = stream.read(&mut request);
+                let body = r#"{"jsonrpc":"2.0","id":"af","result":{"version":"1.37.0"}}"#;
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(response.as_bytes());
+            }
+        });
+        (port, handle)
+    }
+
+    #[test]
+    fn ready_when_aria2_answers() {
+        let (port, _server) = aria2_that_answers();
+        let mut engine = engine_probing(port);
+
+        engine
+            .wait_until_ready_for(
+                Path::new("aria2.log"),
+                &AtomicBool::new(false),
+                Duration::from_secs(10),
+            )
+            .map_err(|error| error.message)
+            .expect("aria2 answered");
+
+        assert_eq!(engine.version, "1.37.0");
+        assert!(engine.info().running);
+    }
+
+    #[test]
+    fn a_silent_aria2_is_killed_and_the_attempt_can_be_repeated() {
+        // Nothing listens on a free port, so every probe is refused.
+        let port = free_port().unwrap();
+        let mut engine = engine_probing(port);
+
+        let error = engine
+            .wait_until_ready_for(
+                Path::new("aria2.log"),
+                &AtomicBool::new(false),
+                Duration::from_millis(600),
+            )
+            .err()
+            .expect("a silent aria2 is not ready");
+
+        assert!(error.retry, "{}", error.message);
+        assert!(
+            error.message.starts_with("aria2 did not answer within"),
+            "{}",
+            error.message
+        );
+        assert!(!engine.info().running, "aria2 is still running");
+    }
+
+    #[test]
+    fn only_the_first_attempt_waits_for_a_cold_start() {
+        assert_eq!(attempt_timeout(0), READY_TIMEOUT);
+        for attempt in 1..START_ATTEMPTS {
+            assert_eq!(attempt_timeout(attempt), RETRY_TIMEOUT);
+        }
+        // An aria2 that never answers must not keep the app "connecting"
+        // for longer than this.
+        let total: Duration = (0..START_ATTEMPTS).map(attempt_timeout).sum();
+        assert!(total <= Duration::from_secs(50), "{total:?}");
+    }
+
+    #[test]
+    fn cancelling_stops_the_wait_and_kills_aria2() {
+        let port = free_port().unwrap();
+        let mut engine = engine_probing(port);
+
+        let error = engine
+            .wait_until_ready_for(
+                Path::new("aria2.log"),
+                &AtomicBool::new(true),
+                Duration::from_secs(30),
+            )
+            .err()
+            .expect("a cancelled wait returns an error");
+
+        assert!(!error.retry);
+        assert_eq!(error.message, CANCELLED);
+        assert!(!engine.info().running, "aria2 is still running");
+    }
+
+    #[test]
+    fn start_gives_up_after_three_attempts_when_aria2_exits() {
+        let dir = temp_dir("start");
+        let session = dir.join("session.txt");
+        let log = dir.join("aria2.log");
+
+        // whoami rejects the unknown options and exits at once.
+        let started = Instant::now();
+        let error = start_with(
+            Path::new("whoami.exe"),
+            &Settings::default(),
+            &session,
+            &log,
+            &AtomicBool::new(false),
+        )
+        .err()
+        .expect("aria2 that exits is an error");
+
+        assert!(error.contains("exited before it was ready"), "{error}");
+        // The exit must be noticed without waiting for a probe to time out:
+        // three attempts that each cost a probe deadline take six seconds on
+        // a machine where a refused connection is slow.
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn a_cancelled_start_does_not_spawn_aria2() {
+        let dir = temp_dir("cancel");
+        let session = dir.join("session.txt");
+        let log = dir.join("aria2.log");
+
+        let error = start_with(
+            Path::new("whoami.exe"),
+            &Settings::default(),
+            &session,
+            &log,
+            &AtomicBool::new(true),
+        )
+        .err()
+        .expect("a cancelled start returns an error");
+
+        assert_eq!(error, CANCELLED);
+    }
+
+    #[test]
+    fn the_loopback_client_ignores_a_proxy() {
+        let (port, _server) = aria2_that_answers();
+        let keys = [
+            "HTTP_PROXY",
+            "HTTPS_PROXY",
+            "ALL_PROXY",
+            "http_proxy",
+            "https_proxy",
+            "all_proxy",
+        ];
+        let saved: Vec<_> = keys
+            .iter()
+            .map(|key| (*key, std::env::var_os(key)))
+            .collect();
+        // A proxy that refuses everything. reqwest reads these when it is
+        // allowed to use a proxy; the loopback client must not.
+        for (key, _) in &saved {
+            std::env::set_var(key, "http://127.0.0.1:1");
+        }
+        let client = build_client().unwrap();
+        let answer = tauri::async_runtime::block_on(post(
+            &client,
+            &format!("http://127.0.0.1:{port}/jsonrpc"),
+            "secret",
+            "aria2.getVersion",
+            vec![],
+            None,
+        ));
+        for (key, value) in saved {
+            match value {
+                Some(value) => std::env::set_var(key, value),
+                None => std::env::remove_var(key),
+            }
+        }
+
+        assert_eq!(answer.unwrap()["version"], "1.37.0");
     }
 }

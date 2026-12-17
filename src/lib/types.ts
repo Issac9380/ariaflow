@@ -43,6 +43,8 @@ export interface GlobalStat {
 
 export interface StateSnapshot {
   connected: boolean;
+  /** aria2 正在启动。 */
+  starting: boolean;
   error: string | null;
   active: Aria2Task[];
   waiting: Aria2Task[];
