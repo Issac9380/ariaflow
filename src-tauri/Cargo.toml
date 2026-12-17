@@ -1,6 +1,6 @@
 [package]
 name = "ariaflow"
-version = "0.1.0"
+version = "0.1.1"
 description = "AriaFlow - a modern desktop download manager powered by aria2"
 authors = ["Issac <216286947+Issac9380@users.noreply.github.com>"]
 edition = "2021"

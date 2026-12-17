@@ -65,7 +65,8 @@ export const en: Record<keyof typeof zh, string> = {
   'engine.offline.title': 'Engine not connected',
   'engine.offline.reason': 'Reason: {reason}',
   'engine.offline.unknown': 'Unknown',
-  'engine.offline.hint': 'aria2 is not running. Restart AriaFlow to recover; downloaded files are not affected.',
+  'engine.offline.hint': 'aria2 is not running. Choose “Reconnect” to try again; downloaded files are not affected.',
+  'engine.offline.retry': 'Reconnect',
 
   'chart.download': 'Download',
   'chart.upload': 'Upload',

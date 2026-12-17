@@ -22,6 +22,8 @@ interface TopbarProps {
   query: string;
   onQuery: (value: string) => void;
   onNewTask: () => void;
+  /** 引擎还没连上时不能新建任务：提交了也没有 aria2 接收。 */
+  newTaskDisabled?: boolean;
   /** 列表的排序方式和修改回调；设置页没有列表，不传。 */
   sort?: SortKey;
   onSort?: (value: SortKey) => void;
@@ -34,6 +36,7 @@ export default function Topbar({
   query,
   onQuery,
   onNewTask,
+  newTaskDisabled,
   sort,
   onSort,
 }: TopbarProps) {
@@ -95,6 +98,7 @@ export default function Topbar({
       <Button
         icon={<Plus className="h-4 w-4" aria-hidden="true" />}
         onClick={onNewTask}
+        disabled={newTaskDisabled}
         className="max-[719px]:px-2.5"
       >
         {t('topbar.newTask')}

@@ -6,6 +6,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::sync::atomic::Ordering;
+use std::sync::Arc;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -48,6 +49,8 @@ const MARKED_LIMIT: usize = 1000;
 #[serde(rename_all = "camelCase")]
 pub struct StateSnapshot {
     pub connected: bool,
+    /// True while aria2 is being started; the frontend shows "connecting".
+    pub starting: bool,
     pub error: Option<String>,
     pub active: Vec<Value>,
     pub waiting: Vec<Value>,
@@ -56,9 +59,22 @@ pub struct StateSnapshot {
 }
 
 impl StateSnapshot {
+    fn starting() -> Self {
+        Self {
+            connected: false,
+            starting: true,
+            error: None,
+            active: Vec::new(),
+            waiting: Vec::new(),
+            stopped: Vec::new(),
+            stat: zero_stat(),
+        }
+    }
+
     fn offline(error: String) -> Self {
         Self {
             connected: false,
+            starting: false,
             error: Some(error),
             active: Vec::new(),
             waiting: Vec::new(),
@@ -89,10 +105,12 @@ pub fn spawn(app: AppHandle) {
 }
 
 /// Marks the files of downloads that have just completed as coming from the
-/// internet, the way a browser does. Each download is handled once.
+/// internet, the way a browser does. A download is remembered as marked once
+/// its files were fetched, so that a call that fails is tried again on the
+/// next tick.
 async fn mark_completed(app: &AppHandle, stopped: &[Value], marked: &mut HashSet<String>) {
     let state = app.state::<AppState>();
-    let Some(engine) = state.engine.as_ref() else {
+    let Some(engine) = state.engine() else {
         return;
     };
     if marked.len() > MARKED_LIMIT {
@@ -103,12 +121,21 @@ async fn mark_completed(app: &AppHandle, stopped: &[Value], marked: &mut HashSet
             continue;
         };
         let complete = task.get("status").and_then(Value::as_str) == Some("complete");
-        if !complete || !marked.insert(gid.to_string()) {
+        if !complete || marked.contains(gid) {
             continue;
         }
         let Ok(files) = engine.call("aria2.getFiles", vec![json!(gid)]).await else {
+            // A restart can replace the engine while this pass is in flight:
+            // the rest of the list belongs to an engine that is gone.
+            if !state
+                .engine()
+                .is_some_and(|current| Arc::ptr_eq(&current, &engine))
+            {
+                return;
+            }
             continue;
         };
+        marked.insert(gid.to_string());
         for file in files.as_array().into_iter().flatten() {
             if let Some(path) = file
                 .get("path")
@@ -128,13 +155,25 @@ async fn tick(app: &AppHandle) -> Option<StateSnapshot> {
     if state.stopping.load(Ordering::SeqCst) {
         return None;
     }
-    let Some(engine) = state.engine.as_ref() else {
+    let Some(engine) = state.engine() else {
+        if state.starting.load(Ordering::SeqCst) {
+            return Some(StateSnapshot::starting());
+        }
         return Some(StateSnapshot::offline(
             state
                 .engine_error
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .clone()
                 .unwrap_or_else(|| "the download engine is not running".to_string()),
         ));
+    };
+
+    // A restart can replace the engine while this tick's calls are in
+    // flight; what they answered is then out of date.
+    let superseded = || match state.engine() {
+        Some(current) => !Arc::ptr_eq(&current, &engine),
+        None => true,
     };
 
     // aria2 pages the stopped list from its oldest entry, so the offset needs
@@ -143,7 +182,13 @@ async fn tick(app: &AppHandle) -> Option<StateSnapshot> {
     // would leave the offset past the end of the list.
     let stat = match engine.call("aria2.getGlobalStat", vec![]).await {
         Ok(stat) => stat,
-        Err(err) => return Some(StateSnapshot::offline(err)),
+        Err(err) => {
+            return if superseded() {
+                replaced(&state)
+            } else {
+                Some(StateSnapshot::offline(err))
+            };
+        }
     };
     let num_stopped = stat
         .get("numStopped")
@@ -165,9 +210,14 @@ async fn tick(app: &AppHandle) -> Option<StateSnapshot> {
         ),
     );
 
+    if superseded() {
+        return replaced(&state);
+    }
+
     match (active, waiting, stopped) {
         (Ok(active), Ok(waiting), Ok(stopped)) => Some(StateSnapshot {
             connected: true,
+            starting: false,
             error: None,
             active: into_array(active),
             waiting: into_array(waiting),
@@ -181,6 +231,16 @@ async fn tick(app: &AppHandle) -> Option<StateSnapshot> {
                 .unwrap_or_else(|| "the download engine is not answering".to_string());
             Some(StateSnapshot::offline(error))
         }
+    }
+}
+
+/// What to report when the engine a tick was polling has been replaced: a
+/// start is in progress, or the new engine is not polled until the next tick.
+fn replaced(state: &AppState) -> Option<StateSnapshot> {
+    if state.starting.load(Ordering::SeqCst) {
+        Some(StateSnapshot::starting())
+    } else {
+        None
     }
 }
 

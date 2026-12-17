@@ -7,6 +7,7 @@ use serde_json::{json, Value};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 const BODY: &[u8; 64] = &[b'a'; 64];
@@ -73,7 +74,8 @@ fn downloads_a_small_file_then_shuts_down() {
 
     // `Engine::start` blocks on the Tauri runtime, so it must run outside any
     // async context; the awaited part follows below.
-    let engine = Engine::start(&settings, &data_dir).expect("start the engine");
+    let engine = Engine::start(&settings, &data_dir, &AtomicBool::new(false))
+        .expect("start the engine");
 
     tauri::async_runtime::block_on(async {
         let url = format!("http://127.0.0.1:{port}/file.bin");

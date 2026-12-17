@@ -73,6 +73,16 @@ export const defaultSettings: Settings = {
   minimizeToTray: true,
 };
 
+/**
+ * 读设置之前的占位，主题跟着页面已经画好的样子走。
+ * 窗口在页面加载前就按保存的主题上色（见 src-tauri/src/lib.rs 的 `theme_script`）；
+ * 占位若从别的值开始，React 挂载时会把页面翻回去一下，再被真正的设置翻回来。
+ */
+function paintedSettings(): Settings {
+  const dark = document.documentElement.classList.contains('dark');
+  return { ...defaultSettings, theme: dark ? 'dark' : 'light' };
+}
+
 export interface EngineActions {
   pause(gid: string): Promise<void>;
   resume(gid: string): Promise<void>;
@@ -85,6 +95,8 @@ export interface EngineActions {
   /** 清除全部已结束记录。 */
   purge(): Promise<void>;
   openPath(path: string, reveal: boolean): Promise<void>;
+  /** 引擎没连上时重新启动它，不用重启应用。 */
+  restartEngine(): Promise<void>;
   /** 只改传入的字段，其余沿用最新保存的值。`quiet` 为真时不弹“设置已保存”（主题、语言这类随手切换）。 */
   saveSettings(patch: Partial<Settings>, quiet?: boolean): Promise<void>;
   /** 记下新建任务时的原始链接和“另存为”文件名，重试时用。 */
@@ -113,7 +125,7 @@ const EngineContext = createContext<EngineContext | null>(null);
 
 export function EngineProvider({ children }: { children: ReactNode }) {
   const [snapshot, setSnapshot] = useState<StateSnapshot | null>(null);
-  const [settings, setSettings] = useState<Settings>(defaultSettings);
+  const [settings, setSettings] = useState<Settings>(paintedSettings);
   const [records, setRecords] = useState<TaskRecords>(loadRecords);
   const [speedHistory, setSpeedHistory] = useState<{ down: number; up: number }[]>([]);
   const [engineInfo, setEngineInfo] = useState<EngineInfo | null>(null);
@@ -123,7 +135,7 @@ export function EngineProvider({ children }: { children: ReactNode }) {
 
   const snapshotRef = useRef<StateSnapshot | null>(null);
   const recordsRef = useRef<TaskRecords>(records);
-  const settingsRef = useRef<Settings>(defaultSettings);
+  const settingsRef = useRef<Settings>(settings);
   const droppedRef = useRef<Set<string>>(new Set());
   /** 正在排队的设置保存；每一条都等前一条结束再发给后端。 */
   const saves = useRef<Promise<unknown>>(Promise.resolve());
@@ -398,6 +410,14 @@ export function EngineProvider({ children }: { children: ReactNode }) {
       openPath: (path, reveal) =>
         run(async () => {
           await api.openPath(path, reveal);
+        }),
+      restartEngine: () =>
+        run(async () => {
+          await api.restartEngine();
+          // 后端已经开始启动：不等下一秒的轮询，界面立刻显示“正在连接引擎”。
+          setSnapshot((current) =>
+            current && !current.connected ? { ...current, starting: true, error: null } : current,
+          );
         }),
       saveSettings: (patch, quiet = false) =>
         run(async () => {

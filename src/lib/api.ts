@@ -82,6 +82,11 @@ export function engineInfo(): Promise<EngineInfo> {
   return call<EngineInfo>('engine_info');
 }
 
+/** 让后端重新启动下载引擎，不用重启应用。 */
+export function restartEngine(): Promise<void> {
+  return call<void>('restart_engine');
+}
+
 /** 更新安装前让 aria2 存一次会话；aria2 继续下载，安装没发生时什么都不受影响。 */
 export function prepareUpdate(): Promise<void> {
   return call<void>('prepare_update');

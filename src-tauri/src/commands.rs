@@ -1,4 +1,4 @@
-//! The eight Tauri commands the frontend calls.
+//! The nine Tauri commands the frontend calls.
 
 use crate::engine::{self, Engine, EngineInfo};
 use crate::settings::{self, Settings};
@@ -7,6 +7,8 @@ use crate::AppState;
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::path::Path;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
 use tauri::{AppHandle, State};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
@@ -30,10 +32,7 @@ pub async fn rpc(
     if !engine::is_allowed(&method) {
         return Err(format!("method is not allowed: {method}"));
     }
-    let engine = state
-        .engine
-        .as_ref()
-        .ok_or_else(|| engine_unavailable(&state))?;
+    let engine = state.engine().ok_or_else(|| engine_unavailable(&state))?;
     // “另存为”只能是文件名：带路径的名字会让 aria2 写到下载目录外面
     if let Some(out) = add_options(&method, &params)
         .and_then(|options| options.get("out"))
@@ -102,14 +101,18 @@ pub async fn save_settings(
     }
     // Without an engine there is nothing to push the limits to; they are
     // applied at the next start. Appearance settings still take effect.
-    if let Some(engine) = state.engine.as_ref() {
-        apply_settings(engine, &settings).await?;
+    if let Some(engine) = state.engine() {
+        apply_settings(&engine, &settings, None).await?;
     }
     Ok(())
 }
 
 /// Pushes the runtime-changeable settings into aria2.
-pub(crate) async fn apply_settings(engine: &Engine, settings: &Settings) -> Result<(), String> {
+pub(crate) async fn apply_settings(
+    engine: &Engine,
+    settings: &Settings,
+    timeout: Option<Duration>,
+) -> Result<(), String> {
     let mut options = json!({
         "max-concurrent-downloads": settings.max_concurrent.to_string(),
         "max-connection-per-server": settings.max_connections.to_string(),
@@ -120,7 +123,7 @@ pub(crate) async fn apply_settings(engine: &Engine, settings: &Settings) -> Resu
         options["dir"] = json!(settings.download_dir);
     }
     engine
-        .call("aria2.changeGlobalOption", vec![options])
+        .call_with_timeout("aria2.changeGlobalOption", vec![options], timeout)
         .await
         .map(|_| ())
 }
@@ -293,7 +296,7 @@ pub(crate) fn mark_downloaded(_path: &str) {}
 
 #[tauri::command]
 pub fn engine_info(state: State<'_, AppState>) -> EngineInfo {
-    match state.engine.as_ref() {
+    match state.engine() {
         Some(engine) => engine.info(),
         None => EngineInfo {
             version: String::new(),
@@ -312,7 +315,7 @@ pub fn engine_info(state: State<'_, AppState>) -> EngineInfo {
 /// app process is gone by then or the installer closes it.
 #[tauri::command]
 pub async fn prepare_update(state: State<'_, AppState>) -> Result<(), String> {
-    if let Some(engine) = state.engine.as_ref() {
+    if let Some(engine) = state.engine() {
         // aria2 saves the session on its own every 30 seconds, so a failure
         // here is not a reason to block the update.
         let _ = engine.call("aria2.saveSession", vec![]).await;
@@ -320,9 +323,51 @@ pub async fn prepare_update(state: State<'_, AppState>) -> Result<(), String> {
     Ok(())
 }
 
+/// Starts aria2 again after a failed or lost connection, without restarting
+/// the app. The frontend shows "connecting" until the poller reports back.
+///
+/// The start is claimed before anything else happens: a second click while
+/// the old engine is still shutting down is refused, and the poller reports
+/// "starting" for the whole restart.
+#[tauri::command]
+pub async fn restart_engine(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    if state.stopping.load(Ordering::SeqCst) {
+        return Err("AriaFlow is shutting down".to_string());
+    }
+    if !crate::claim_start(&state) {
+        return Err("the download engine is already starting".to_string());
+    }
+    let old = state
+        .engine
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .take();
+    if let Some(engine) = old {
+        // The offline screen can come from a single failed poll while aria2 is
+        // fine, for instance right after the machine wakes up. Ending a
+        // running engine would interrupt every download, so ask aria2 first;
+        // the next poll then recovers on its own.
+        if engine.is_healthy().await {
+            *state
+                .engine
+                .write()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(engine);
+            state.starting.store(false, Ordering::SeqCst);
+            return Ok(());
+        }
+        engine.shutdown().await;
+    }
+    crate::spawn_start(&app)
+}
+
 fn engine_unavailable(state: &AppState) -> String {
+    if state.starting.load(Ordering::SeqCst) {
+        return "the download engine is starting".to_string();
+    }
     state
         .engine_error
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
         .clone()
         .unwrap_or_else(|| "the download engine is not running".to_string())
 }

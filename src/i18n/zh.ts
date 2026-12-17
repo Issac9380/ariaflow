@@ -63,7 +63,8 @@ export const zh = {
   'engine.offline.title': '引擎未连接',
   'engine.offline.reason': '原因：{reason}',
   'engine.offline.unknown': '未知',
-  'engine.offline.hint': 'aria2 没有在运行。重启 AriaFlow 即可恢复，已下载的文件不受影响。',
+  'engine.offline.hint': 'aria2 没有在运行。点“重新连接”再试一次，已下载的文件不受影响。',
+  'engine.offline.retry': '重新连接',
 
   'chart.download': '下载',
   'chart.upload': '上传',
