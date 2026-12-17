@@ -2,6 +2,7 @@ import { CircleAlert, FileUp, FolderOpen, X } from 'lucide-react';
 import { useId, useMemo, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { useI18n } from '../i18n';
 import * as api from '../lib/api';
+import { isFileName } from '../lib/aria2';
 import { formatBytes } from '../lib/format';
 import { isMagnet, parseLinks } from '../lib/links';
 import { useEngine } from '../lib/store';
@@ -28,7 +29,7 @@ interface Failure {
 }
 
 const FIELD =
-  'w-full rounded-md border border-line bg-surface-2 px-3 text-[14px] text-text placeholder:text-text-3 focus:border-focus focus:outline-2 focus:outline-offset-1 focus:outline-focus';
+  'w-full rounded-md border border-control bg-surface-2 px-3 text-[14px] text-text placeholder:text-text-3 focus:border-focus focus:outline-2 focus:outline-offset-1 focus:outline-focus';
 
 /**
  * 新建任务：多行链接和种子文件。
@@ -54,6 +55,8 @@ export default function AddDialog({ onClose }: { onClose: () => void }) {
   const nothingToAdd = parsed.links.length === 0 && picked === null;
   const singleLink =
     picked === null && parsed.links.length === 1 && !isMagnet(parsed.links[0].uri);
+  const outName = out.trim();
+  const outInvalid = singleLink && outName !== '' && !isFileName(outName);
   const allSelected = picked !== null && selected.size === picked.torrent.files.length;
   const selectedSize = picked
     ? picked.torrent.files.reduce(
@@ -67,6 +70,7 @@ export default function AddDialog({ onClose }: { onClose: () => void }) {
     if (nothingToAdd && parsed.rejected.length === 0) problems.push(t('add.empty'));
     for (const item of parsed.rejected) problems.push(t('add.invalid', { line: item.line }));
     if (picked && selected.size === 0) problems.push(t('add.torrent.none'));
+    if (outInvalid) problems.push(t('add.out.invalid'));
   }
   for (const failure of failures) {
     problems.push(
@@ -120,7 +124,14 @@ export default function AddDialog({ onClose }: { onClose: () => void }) {
     event.preventDefault();
     if (submitting) return;
     setAttempted(true);
-    if (parsed.rejected.length > 0 || nothingToAdd || (picked && selected.size === 0)) return;
+    if (
+      parsed.rejected.length > 0 ||
+      nothingToAdd ||
+      (picked && selected.size === 0) ||
+      outInvalid
+    ) {
+      return;
+    }
 
     // 输入框留空或不是数字时沿用设置里的连接数
     const typed = connections.trim() === '' ? Number.NaN : Number(connections);
@@ -138,10 +149,10 @@ export default function AddDialog({ onClose }: { onClose: () => void }) {
         try {
           const gid = await api.rpc<string>('addUri', [
             [link.uri],
-            singleLink && out.trim() ? { ...options, out: out.trim() } : options,
+            singleLink && outName ? { ...options, out: outName } : options,
           ]);
           // 记下原始链接：任务失败后 aria2 不再提供它，重试要靠这条
-          actions.rememberLinks(gid, [link.uri], singleLink && out.trim() ? out.trim() : null);
+          actions.rememberLinks(gid, [link.uri], singleLink && outName ? outName : null);
           added += 1;
         } catch (error) {
           failed.push({ line: link.line, text: link.uri, reason: api.toMessage(error) });
@@ -394,7 +405,12 @@ export default function AddDialog({ onClose }: { onClose: () => void }) {
               value={out}
               onChange={(event) => setOut(event.target.value)}
               placeholder={t('add.out.hint')}
+              aria-invalid={outInvalid}
+              aria-describedby={`${formId}-out-hint`}
             />
+            <p id={`${formId}-out-hint`} className="text-[13px] text-text-2">
+              {t('add.out.hint')}
+            </p>
           </div>
         )}
       </form>

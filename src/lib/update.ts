@@ -1,5 +1,5 @@
 import { check, type Update } from '@tauri-apps/plugin-updater';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useSyncExternalStore } from 'react';
 import { prepareUpdate, toMessage } from './api';
 
 export type UpdateStatus =
@@ -37,98 +37,102 @@ const IDLE: UpdateState = {
   error: null,
 };
 
+let state: UpdateState = IDLE;
+/** 检查到的更新；下载和安装都用它。 */
+let held: Update | null = null;
+let checks = 0;
+const listeners = new Set<() => void>();
+
+function setState(next: UpdateState): void {
+  state = next;
+  for (const listener of listeners) listener();
+}
+
+function busy(): boolean {
+  return state.status === 'downloading' || state.status === 'installing';
+}
+
+async function checkForUpdate(): Promise<void> {
+  // 下载或安装途中不再发起新的检查：那会关掉正在用的更新句柄
+  if (busy()) return;
+  const previous = held;
+  held = null;
+  void previous?.close().catch(() => {});
+  const ticket = (checks += 1);
+
+  setState({ ...IDLE, status: 'checking' });
+  try {
+    const found = await check();
+    if (ticket !== checks) {
+      // 期间又发起了一次检查，结果以最后一次为准
+      void found?.close().catch(() => {});
+      return;
+    }
+    if (!found) {
+      setState({ ...IDLE, status: 'upToDate' });
+      return;
+    }
+    held = found;
+    setState({
+      ...IDLE,
+      status: 'available',
+      version: found.version,
+      notes: found.body ?? null,
+    });
+  } catch (error) {
+    if (ticket === checks) setState({ ...IDLE, status: 'error', error: toMessage(error) });
+  }
+}
+
+async function install(): Promise<void> {
+  const found = held;
+  if (!found || busy()) return;
+
+  setState({ ...state, status: 'downloading', downloaded: 0, total: null, error: null });
+  try {
+    await found.download((event) => {
+      if (event.event === 'Started') {
+        const contentLength = event.data.contentLength;
+        setState({ ...state, total: typeof contentLength === 'number' ? contentLength : null });
+      } else if (event.event === 'Progress') {
+        setState({ ...state, downloaded: state.downloaded + event.data.chunkLength });
+      }
+    });
+    setState({ ...state, status: 'installing' });
+    // 让 aria2 先存一次会话；它继续下载，安装没发生时不留下任何痕迹
+    await prepareUpdate().catch(() => {});
+    await found.install({ restartAfterInstall: true });
+  } catch (error) {
+    // 句柄留着：关掉提权弹窗之类的失败之后还能再点一次“下载并安装”
+    setState({ ...state, status: 'error', error: toMessage(error) });
+  }
+}
+
 /**
  * 自动更新：检查、下载并安装。
+ *
+ * 状态放在模块里，不跟着设置页的挂载走：下载到一半切到别的页面不会被打断，
+ * 回来时进度还在。
  *
  * Windows 上启动安装器后应用就退出了，安装器装完再把应用拉起来
  * （`restartAfterInstall` 默认为 true，这里写明）。所以不需要另外的重启命令，
  * 走到 `installing` 之后界面只需要说明“会自动重启”。
- *
- * 应用退出时不会走正常的退出流程，aria2 来不及存会话，所以安装器启动前先停掉它。
- * 下载安装包期间 aria2 照常工作。
  */
-export function useUpdate(): Updater {
-  const [state, setState] = useState<UpdateState>(IDLE);
-  const update = useRef<Update | null>(null);
-  const mounted = useRef(false);
-
-  useEffect(() => {
-    mounted.current = true;
+export const updateStore = {
+  subscribe(listener: () => void): () => void {
+    listeners.add(listener);
     return () => {
-      mounted.current = false;
-      const held = update.current;
-      update.current = null;
-      void held?.close().catch(() => {});
+      listeners.delete(listener);
     };
-  }, []);
+  },
+  getSnapshot(): UpdateState {
+    return state;
+  },
+  check: checkForUpdate,
+  install,
+};
 
-  const checkForUpdate = useCallback(async (): Promise<void> => {
-    const held = update.current;
-    update.current = null;
-    void held?.close().catch(() => {});
-
-    setState({ ...IDLE, status: 'checking' });
-    try {
-      const found = await check();
-      if (!mounted.current) {
-        void found?.close().catch(() => {});
-        return;
-      }
-      if (!found) {
-        setState({ ...IDLE, status: 'upToDate' });
-        return;
-      }
-      update.current = found;
-      setState({
-        ...IDLE,
-        status: 'available',
-        version: found.version,
-        notes: found.body ?? null,
-      });
-    } catch (error) {
-      if (mounted.current) setState({ ...IDLE, status: 'error', error: toMessage(error) });
-    }
-  }, []);
-
-  const install = useCallback(async (): Promise<void> => {
-    const found = update.current;
-    if (!found) return;
-
-    setState((previous) => ({
-      ...previous,
-      status: 'downloading',
-      downloaded: 0,
-      total: null,
-      error: null,
-    }));
-
-    try {
-      await found.download((event) => {
-        if (!mounted.current) return;
-        if (event.event === 'Started') {
-          const contentLength = event.data.contentLength;
-          setState((previous) => ({
-            ...previous,
-            total: typeof contentLength === 'number' ? contentLength : null,
-          }));
-        } else if (event.event === 'Progress') {
-          setState((previous) => ({
-            ...previous,
-            downloaded: previous.downloaded + event.data.chunkLength,
-          }));
-        }
-      });
-      if (!mounted.current) return;
-      setState((previous) => ({ ...previous, status: 'installing' }));
-      // 停不掉也没关系：应用退出时系统会结束 aria2c
-      await prepareUpdate().catch(() => {});
-      await found.install({ restartAfterInstall: true });
-    } catch (error) {
-      if (mounted.current) {
-        setState((previous) => ({ ...previous, status: 'error', error: toMessage(error) }));
-      }
-    }
-  }, []);
-
-  return { state, check: checkForUpdate, install };
+export function useUpdate(): Updater {
+  const current = useSyncExternalStore(updateStore.subscribe, updateStore.getSnapshot);
+  return { state: current, check: checkForUpdate, install };
 }

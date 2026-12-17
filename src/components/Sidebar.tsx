@@ -1,3 +1,4 @@
+import { getVersion } from '@tauri-apps/api/app';
 import {
   ArrowDown,
   ArrowUp,
@@ -8,6 +9,7 @@ import {
   Settings as SettingsIcon,
   type LucideIcon,
 } from 'lucide-react';
+import { useEffect, useState } from 'react';
 import { useI18n } from '../i18n';
 import { formatSpeed } from '../lib/format';
 import { useEngine } from '../lib/store';
@@ -38,6 +40,19 @@ interface SidebarProps {
 export default function Sidebar({ view, onSelect }: SidebarProps) {
   const { tasks, speedHistory } = useEngine();
   const { t } = useI18n();
+  const [version, setVersion] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    getVersion()
+      .then((value) => {
+        if (!cancelled) setVersion(value);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const latest = speedHistory[speedHistory.length - 1] ?? { down: 0, up: 0 };
   const compact = [
@@ -73,7 +88,7 @@ export default function Sidebar({ view, onSelect }: SidebarProps) {
               />
               <span className="flex-1 text-left max-[899px]:hidden">{t(`nav.${item.key}`)}</span>
               {count !== null && (
-                <span className="text-[12px] text-text-3 tabular-nums max-[899px]:hidden">
+                <span className="text-[12px] text-text-2 tabular-nums max-[899px]:hidden">
                   {count}
                 </span>
               )}
@@ -84,6 +99,11 @@ export default function Sidebar({ view, onSelect }: SidebarProps) {
 
       <div className="px-4 pb-4 max-[899px]:hidden">
         <TideChart data={speedHistory} />
+        {version && (
+          <p className="mt-2 text-[12px] text-text-2 tabular-nums">
+            {t('app.version', { version })}
+          </p>
+        )}
       </div>
 
       <div

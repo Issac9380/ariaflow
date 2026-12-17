@@ -82,7 +82,7 @@ export function engineInfo(): Promise<EngineInfo> {
   return call<EngineInfo>('engine_info');
 }
 
-/** 更新安装前让 aria2 存好会话并退出；安装器启动后应用就直接退出了。 */
+/** 更新安装前让 aria2 存一次会话；aria2 继续下载，安装没发生时什么都不受影响。 */
 export function prepareUpdate(): Promise<void> {
   return call<void>('prepare_update');
 }

@@ -4,6 +4,7 @@ use crate::engine::stopped_offset;
 use crate::AppState;
 use serde::Serialize;
 use serde_json::{json, Value};
+use std::collections::HashSet;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager};
@@ -38,6 +39,10 @@ const KEYS: &[&str] = &[
 const WAITING_LIMIT: u64 = 1000;
 const STOPPED_LIMIT: u64 = 200;
 const INTERVAL: Duration = Duration::from_secs(1);
+/// How many completed downloads are remembered as marked before the set is
+/// emptied. Files are marked only once, so the set only needs to cover what
+/// `tellStopped` returns in one session.
+const MARKED_LIMIT: usize = 1000;
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -68,15 +73,52 @@ impl StateSnapshot {
 pub fn spawn(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         let mut ticker = tokio::time::interval(INTERVAL);
+        let mut marked = HashSet::new();
         loop {
             ticker.tick().await;
             if let Some(snapshot) = tick(&app).await {
+                if snapshot.connected {
+                    mark_completed(&app, &snapshot.stopped, &mut marked).await;
+                }
                 if let Err(err) = app.emit(STATE_EVENT, snapshot) {
                     eprintln!("failed to emit {STATE_EVENT}: {err}");
                 }
             }
         }
     });
+}
+
+/// Marks the files of downloads that have just completed as coming from the
+/// internet, the way a browser does. Each download is handled once.
+async fn mark_completed(app: &AppHandle, stopped: &[Value], marked: &mut HashSet<String>) {
+    let state = app.state::<AppState>();
+    let Some(engine) = state.engine.as_ref() else {
+        return;
+    };
+    if marked.len() > MARKED_LIMIT {
+        marked.clear();
+    }
+    for task in stopped {
+        let Some(gid) = task.get("gid").and_then(Value::as_str) else {
+            continue;
+        };
+        let complete = task.get("status").and_then(Value::as_str) == Some("complete");
+        if !complete || !marked.insert(gid.to_string()) {
+            continue;
+        }
+        let Ok(files) = engine.call("aria2.getFiles", vec![json!(gid)]).await else {
+            continue;
+        };
+        for file in files.as_array().into_iter().flatten() {
+            if let Some(path) = file
+                .get("path")
+                .and_then(Value::as_str)
+                .filter(|path| !path.is_empty())
+            {
+                crate::commands::mark_downloaded(path);
+            }
+        }
+    }
 }
 
 /// `None` while the engine is being stopped on purpose: the last snapshot

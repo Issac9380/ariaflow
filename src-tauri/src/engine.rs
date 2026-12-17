@@ -44,6 +44,10 @@ const ALLOWED_METHODS: &[&str] = &[
 
 const READY_TIMEOUT: Duration = Duration::from_secs(10);
 const READY_INTERVAL: Duration = Duration::from_millis(200);
+/// How often a start is retried when aria2 exits before it is ready.
+const START_ATTEMPTS: usize = 3;
+/// A log larger than this is emptied at start.
+const LOG_LIMIT: u64 = 5 * 1024 * 1024;
 // aria2 answers `aria2.shutdown` at once and exits about three seconds later,
 // once it has saved its session.
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(6);
@@ -91,9 +95,40 @@ pub fn stopped_offset(total: u64, limit: u64) -> u64 {
     total.saturating_sub(limit)
 }
 
+/// True when `name` can be used as the `out` option of a download: a plain
+/// file name. A name with a path in it would make aria2 write outside the
+/// download directory; the other characters and a trailing dot or space
+/// cannot be used in a Windows file name at all.
+pub fn is_file_name(name: &str) -> bool {
+    !name.is_empty()
+        && name != "."
+        && name != ".."
+        && !name.chars().any(|c| {
+            c.is_control() || matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
+        })
+        && !name.ends_with(['.', ' '])
+}
+
 struct ChildState {
     child: Child,
     exited: bool,
+}
+
+/// Why one attempt to start aria2 failed.
+struct StartError {
+    message: String,
+    /// aria2 exited by itself, which is what happens when the port is taken.
+    /// Another attempt gets a new port and a new secret.
+    retry: bool,
+}
+
+impl StartError {
+    fn fatal(message: String) -> Self {
+        Self {
+            message,
+            retry: false,
+        }
+    }
 }
 
 impl ChildState {
@@ -134,13 +169,34 @@ impl Engine {
                 .map_err(|err| format!("failed to create {}: {err}", session.display()))?;
         }
         let log = data_dir.join("aria2.log");
+        truncate_large_log(&log);
         let exe = aria2c_path()?;
-        let port = free_port()?;
-        let secret = uuid::Uuid::new_v4().simple().to_string();
         let client = build_client()?;
+
+        let mut last = String::new();
+        for _ in 0..START_ATTEMPTS {
+            match Engine::spawn(&exe, &client, settings, &session, &log) {
+                Ok(engine) => return Ok(engine),
+                Err(error) if error.retry => last = error.message,
+                Err(error) => return Err(error.message),
+            }
+        }
+        Err(last)
+    }
+
+    /// One attempt: a new port and secret, then wait for the first answer.
+    fn spawn(
+        exe: &Path,
+        client: &reqwest::Client,
+        settings: &Settings,
+        session: &Path,
+        log: &Path,
+    ) -> Result<Engine, StartError> {
+        let port = free_port().map_err(StartError::fatal)?;
+        let secret = uuid::Uuid::new_v4().simple().to_string();
         let url = format!("http://127.0.0.1:{port}/jsonrpc");
 
-        let mut command = Command::new(&exe);
+        let mut command = Command::new(exe);
         command
             .arg("--enable-rpc")
             .arg("--rpc-listen-all=false")
@@ -166,6 +222,9 @@ impl Engine {
             .arg("--split=16")
             .arg("--continue")
             .arg(format!("--log={}", log.display()))
+            // The default level writes every request, including URLs that
+            // carry a password. Notices, warnings and errors are enough.
+            .arg("--log-level=notice")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
@@ -181,11 +240,11 @@ impl Engine {
 
         let child = command
             .spawn()
-            .map_err(|err| format!("failed to start {}: {err}", exe.display()))?;
+            .map_err(|err| StartError::fatal(format!("failed to start {}: {err}", exe.display())))?;
         #[cfg(windows)]
         let job = job::Job::attach(&child);
         let mut engine = Engine {
-            client,
+            client: client.clone(),
             url,
             secret,
             version: String::new(),
@@ -197,7 +256,7 @@ impl Engine {
             #[cfg(windows)]
             _job: job,
         };
-        engine.wait_until_ready(&log)?;
+        engine.wait_until_ready(log)?;
         Ok(engine)
     }
 
@@ -241,7 +300,9 @@ impl Engine {
         self.kill();
     }
 
-    fn wait_until_ready(&mut self, log: &Path) -> Result<(), String> {
+    /// Waits for the first RPC answer and records the version. `Err` means the
+    /// child is gone; the engine is dropped on the way out.
+    fn wait_until_ready(&mut self, log: &Path) -> Result<(), StartError> {
         let deadline = Instant::now() + READY_TIMEOUT;
         loop {
             let answer = tauri::async_runtime::block_on(post(
@@ -260,18 +321,21 @@ impl Engine {
                 return Ok(());
             }
             if self.lock_child().poll() {
-                return Err(format!(
-                    "aria2 exited before it was ready; see {}",
-                    log.display()
-                ));
+                return Err(StartError {
+                    message: format!(
+                        "aria2 exited before it was ready; see {}",
+                        log.display()
+                    ),
+                    retry: true,
+                });
             }
             if Instant::now() >= deadline {
                 self.kill();
-                return Err(format!(
+                return Err(StartError::fatal(format!(
                     "aria2 did not answer within {} seconds; see {}",
                     READY_TIMEOUT.as_secs(),
                     log.display()
-                ));
+                )));
             }
             std::thread::sleep(READY_INTERVAL);
         }
@@ -457,6 +521,17 @@ fn free_port() -> Result<u16, String> {
     Ok(port)
 }
 
+/// Empties the log when it has grown past [`LOG_LIMIT`], so that months of
+/// use cannot fill the disk. A small log is left as it is.
+fn truncate_large_log(log: &Path) {
+    let too_large = std::fs::metadata(log)
+        .map(|meta| meta.len() > LOG_LIMIT)
+        .unwrap_or(false);
+    if too_large {
+        let _ = std::fs::File::create(log);
+    }
+}
+
 /// The sidecar next to the running executable, else the build tree copy.
 fn aria2c_path() -> Result<PathBuf, String> {
     if let Some(dir) = std::env::current_exe()
@@ -582,5 +657,51 @@ mod tests {
         assert_eq!(super::stopped_offset(50, 200), 0);
         assert_eq!(super::stopped_offset(200, 200), 0);
         assert_eq!(super::stopped_offset(250, 200), 50);
+    }
+
+    #[test]
+    fn file_name_rejects_paths_and_reserved_characters() {
+        for name in ["report.pdf", "下载 (1).zip", ".hidden", "a.b.c", "file-name_v2"] {
+            assert!(is_file_name(name), "{name}");
+        }
+        for name in [
+            "..\\..\\..\\Users\\me\\Desktop\\report.exe",
+            "../report.exe",
+            "C:report.exe",
+            "folder/report.exe",
+            "..",
+            ".",
+            "",
+            "a:b",
+            "a*b",
+            "a?b",
+            "a\"b",
+            "a<b",
+            "a>b",
+            "a|b",
+            "name.",
+            "name ",
+            "a\u{0}b",
+        ] {
+            assert!(!is_file_name(name), "{name:?}");
+        }
+    }
+
+    #[test]
+    fn large_log_is_emptied_and_small_log_is_kept() {
+        let dir = temp_dir("log");
+        let log = dir.join("aria2.log");
+
+        // A missing log is not an error.
+        truncate_large_log(&log);
+        assert!(!log.exists());
+
+        std::fs::write(&log, b"small").unwrap();
+        truncate_large_log(&log);
+        assert_eq!(std::fs::read(&log).unwrap(), b"small");
+
+        std::fs::write(&log, vec![b'x'; LOG_LIMIT as usize + 1]).unwrap();
+        truncate_large_log(&log);
+        assert_eq!(std::fs::metadata(&log).unwrap().len(), 0);
     }
 }

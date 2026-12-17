@@ -14,6 +14,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import type { ReactNode } from 'react';
+import { useLayoutEffect, useRef } from 'react';
 import { useI18n, type Translate } from '../i18n';
 import { taskPath } from '../lib/aria2';
 import { formatBytes, formatDuration, formatSpeed, percent } from '../lib/format';
@@ -80,6 +81,24 @@ function status(task: Task, t: Translate): ReactNode {
 export default function TaskRow({ task, onDetail }: TaskRowProps) {
   const { actions } = useEngine();
   const { t, language } = useI18n();
+  const row = useRef<HTMLLIElement>(null);
+  const hadFocus = useRef(false);
+
+  // 焦点所在的按钮消失时（暂停后换成“继续”、任务被删后整行消失），把焦点交还给列表，
+  // 否则焦点会掉到页面上，键盘用户得从头 Tab 一遍。
+  useLayoutEffect(() => {
+    if (hadFocus.current && row.current && !row.current.contains(document.activeElement)) {
+      row.current.closest('ul')?.focus();
+    }
+  });
+  useLayoutEffect(() => {
+    const element = row.current;
+    return () => {
+      if (hadFocus.current && element?.contains(document.activeElement)) {
+        element.closest('ul')?.focus();
+      }
+    };
+  }, []);
 
   const ratio = percent(task.completed, task.total);
   const percentText = `${Math.floor(ratio * 100)}%`;
@@ -182,7 +201,16 @@ export default function TaskRow({ task, onDetail }: TaskRowProps) {
   );
 
   return (
-    <li className="group flex flex-col gap-2 border-b border-line px-4 py-3 transition-colors hover:bg-surface-2">
+    <li
+      ref={row}
+      onFocus={() => {
+        hadFocus.current = true;
+      }}
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget)) hadFocus.current = false;
+      }}
+      className="group flex flex-col gap-2 border-b border-line px-4 py-3 transition-colors hover:bg-surface-2"
+    >
       <div className="flex items-center gap-3">
         <p className="min-w-0 flex-1 truncate text-[16px] text-text" title={task.name}>
           {task.name}

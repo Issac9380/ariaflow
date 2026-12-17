@@ -17,9 +17,38 @@ pub struct AppState {
     pub engine_error: Option<String>,
     pub settings: Mutex<settings::Settings>,
     pub settings_path: PathBuf,
+    /// Every directory handed to aria2, oldest first.
+    pub known_dirs: Mutex<Vec<String>>,
+    pub known_dirs_path: PathBuf,
     /// Set once the engine is being stopped on purpose; the poller then stays
     /// quiet instead of reporting the engine as unreachable.
     pub stopping: AtomicBool,
+}
+
+impl AppState {
+    /// Remembers a directory aria2 was told to download into, so files in it
+    /// can be opened later. The list is bounded; the oldest entries go first.
+    pub fn remember_dir(&self, dir: &str) {
+        if dir.is_empty() {
+            return;
+        }
+        let mut dirs = self
+            .known_dirs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let key = |value: &str| value.trim_end_matches(['\\', '/']).to_lowercase();
+        if dirs.iter().any(|known| key(known) == key(dir)) {
+            return;
+        }
+        dirs.push(dir.to_string());
+        if dirs.len() > settings::KNOWN_DIRS_LIMIT {
+            let excess = dirs.len() - settings::KNOWN_DIRS_LIMIT;
+            dirs.drain(..excess);
+        }
+        if let Err(error) = settings::save_known_dirs(&self.known_dirs_path, &dirs) {
+            eprintln!("failed to save the known download directories: {error}");
+        }
+    }
 }
 
 /// Asks aria2 to save its session and quit, and waits for it.
@@ -54,7 +83,9 @@ pub fn run() {
             let data_dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&data_dir)?;
             let settings_path = data_dir.join("settings.json");
+            let known_dirs_path = data_dir.join("known-dirs.json");
             let settings = settings::load(&settings_path);
+            let language = settings.language.clone();
 
             let (engine, engine_error) = match engine::Engine::start(&settings, &data_dir) {
                 Ok(engine) => (Some(engine), None),
@@ -75,10 +106,12 @@ pub fn run() {
                 engine_error,
                 settings: Mutex::new(settings),
                 settings_path,
+                known_dirs: Mutex::new(settings::load_known_dirs(&known_dirs_path)),
+                known_dirs_path,
                 stopping: AtomicBool::new(false),
             });
             poller::spawn(app.handle().clone());
-            tray::setup(app.handle())?;
+            tray::setup(app.handle(), &language)?;
             Ok(())
         })
         .on_window_event(|window, event| {

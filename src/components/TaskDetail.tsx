@@ -60,8 +60,6 @@ const TABS: { key: Tab; label: string }[] = [
   { key: 'info', label: 'detail.tab.info' },
 ];
 
-const LIST_GRID = 'grid grid-cols-[1fr_5.5rem_5.5rem] items-center gap-2 px-4';
-
 function num(value: string | undefined): number {
   const parsed = Number(value);
   return value !== undefined && value !== '' && Number.isFinite(parsed) ? parsed : 0;
@@ -95,10 +93,14 @@ function formatTime(seconds: number | null, language: Lang): string {
   return new Date(seconds * 1000).toLocaleString(language === 'zh' ? 'zh-CN' : 'en-US');
 }
 
-function FilesPanel({ files }: { files: Aria2File[] }) {
+function FilesPanel({ files, archived }: { files: Aria2File[]; archived: boolean }) {
   const { t } = useI18n();
   if (files.length === 0) {
-    return <p className="px-4 py-6 text-[13px] text-text-2">{t('detail.files.empty')}</p>;
+    return (
+      <p className="px-4 py-6 text-[13px] text-text-2">
+        {archived ? t('detail.files.archived') : t('detail.files.empty')}
+      </p>
+    );
   }
 
   const total = files.reduce((sum, file) => sum + num(file.length), 0);
@@ -141,6 +143,26 @@ function FilesPanel({ files }: { files: Aria2File[] }) {
   );
 }
 
+/** 节点和服务器列表的表头：三列，地址靠左，两个速度靠右。 */
+function SpeedHeader() {
+  const { t } = useI18n();
+  return (
+    <thead>
+      <tr className="text-[12px] text-text-3">
+        <th scope="col" className="px-4 py-1 text-left font-normal">
+          {t('detail.column.name')}
+        </th>
+        <th scope="col" className="w-24 px-4 py-1 text-right font-normal">
+          {t('detail.column.download')}
+        </th>
+        <th scope="col" className="w-24 px-4 py-1 text-right font-normal">
+          {t('detail.column.upload')}
+        </th>
+      </tr>
+    </thead>
+  );
+}
+
 function ConnectionsPanel({ peers, servers }: { peers: Aria2Peer[]; servers: Aria2ServerGroup[] }) {
   const { t } = useI18n();
   const rows = servers.flatMap((group) => group.servers ?? []);
@@ -151,70 +173,59 @@ function ConnectionsPanel({ peers, servers }: { peers: Aria2Peer[]; servers: Ari
       {peers.length === 0 ? (
         <p className="px-4 py-2 text-[13px] text-text-2">{t('detail.peers.empty')}</p>
       ) : (
-        <>
-          <div className={`${LIST_GRID} py-1 text-[12px] text-text-3`} aria-hidden="true">
-            <span>{t('detail.column.name')}</span>
-            <span className="text-right">{t('detail.column.download')}</span>
-            <span className="text-right">{t('detail.column.upload')}</span>
-          </div>
-          <ul>
+        <table className="w-full table-fixed text-[13px] tabular-nums">
+          <SpeedHeader />
+          <tbody>
             {peers.map((peer, index) => (
-              <li
-                key={`${peer.ip}:${peer.port}:${index}`}
-                className={`${LIST_GRID} border-b border-line py-2 text-[13px] tabular-nums`}
-              >
-                <span className="min-w-0 truncate text-text" title={`${peer.ip}:${peer.port}`}>
+              <tr key={`${peer.ip}:${peer.port}:${index}`} className="border-b border-line">
+                <td
+                  className="max-w-0 truncate px-4 py-2 text-text"
+                  title={`${peer.ip}:${peer.port}`}
+                >
                   {peer.ip}:{peer.port}
                   {peer.seeder === 'true' && (
                     <span className="ml-2 text-[12px] text-text-3">
                       {t('detail.peers.seeder')}
                     </span>
                   )}
-                </span>
-                <span className="text-right text-text-2">
+                </td>
+                <td className="px-4 py-2 text-right text-text-2">
                   {formatSpeed(num(peer.downloadSpeed))}
-                </span>
-                <span className="text-right text-text-2">
+                </td>
+                <td className="px-4 py-2 text-right text-text-2">
                   {formatSpeed(num(peer.uploadSpeed))}
-                </span>
-              </li>
+                </td>
+              </tr>
             ))}
-          </ul>
-        </>
+          </tbody>
+        </table>
       )}
 
       <h3 className="px-4 pt-3 pb-1 text-[12px] text-text-3">{t('detail.servers.title')}</h3>
       {rows.length === 0 ? (
         <p className="px-4 py-2 text-[13px] text-text-2">{t('detail.servers.empty')}</p>
       ) : (
-        <>
-          <div className={`${LIST_GRID} py-1 text-[12px] text-text-3`} aria-hidden="true">
-            <span>{t('detail.column.name')}</span>
-            <span className="text-right">{t('detail.column.download')}</span>
-            <span className="text-right">{t('detail.column.upload')}</span>
-          </div>
-          <ul>
+        <table className="w-full table-fixed text-[13px] tabular-nums">
+          <SpeedHeader />
+          <tbody>
             {rows.map((server, index) => {
               const uri = server.currentUri || server.uri;
               return (
-                <li
-                  key={`${uri}:${index}`}
-                  className={`${LIST_GRID} border-b border-line py-2 text-[13px] tabular-nums`}
-                >
-                  <span className="min-w-0 truncate text-text" title={uri}>
+                <tr key={`${uri}:${index}`} className="border-b border-line">
+                  <td className="max-w-0 truncate px-4 py-2 text-text" title={uri}>
                     {uri}
-                  </span>
-                  <span className="text-right text-text-2">
+                  </td>
+                  <td className="px-4 py-2 text-right text-text-2">
                     {formatSpeed(num(server.downloadSpeed))}
-                  </span>
-                  <span className="text-right text-text-2">
+                  </td>
+                  <td className="px-4 py-2 text-right text-text-2">
                     {formatSpeed(num(server.uploadSpeed))}
-                  </span>
-                </li>
+                  </td>
+                </tr>
               );
             })}
-          </ul>
-        </>
+          </tbody>
+        </table>
       )}
     </div>
   );
@@ -314,6 +325,12 @@ export default function TaskDetail({ task, onClose }: { task: Task; onClose: () 
   const mounted = useRef(true);
   const tabsId = useId();
   const gid = task.gid;
+  // 重启后从档案恢复的任务 aria2 已经不认识了：查不到文件列表，也查不到连接
+  const archived =
+    snapshot !== null &&
+    ![...snapshot.active, ...snapshot.waiting, ...snapshot.stopped].some(
+      (item) => item.gid === gid,
+    );
 
   useEffect(() => {
     mounted.current = true;
@@ -330,7 +347,7 @@ export default function TaskDetail({ task, onClose }: { task: Task; onClose: () 
 
   useEffect(() => {
     // 同一个任务同一时刻只发一批，请求慢的时候不会越积越多
-    if (!snapshot || busyGid.current === gid) return;
+    if (!snapshot || archived || busyGid.current === gid) return;
     const id = (latest.current += 1);
     busyGid.current = gid;
 
@@ -347,7 +364,7 @@ export default function TaskDetail({ task, onClose }: { task: Task; onClose: () 
         setDetail({ files, peers, servers, status });
       }
     });
-  }, [snapshot, gid]);
+  }, [snapshot, gid, archived]);
 
   const onTabKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
     const keys = TABS.map((item) => item.key);
@@ -384,7 +401,7 @@ export default function TaskDetail({ task, onClose }: { task: Task; onClose: () 
   const panel = (): ReactNode => {
     switch (tab) {
       case 'files':
-        return <FilesPanel files={detail.files} />;
+        return <FilesPanel files={detail.files} archived={archived} />;
       case 'connections':
         return <ConnectionsPanel peers={detail.peers} servers={detail.servers} />;
       case 'trackers':
@@ -464,7 +481,7 @@ export default function TaskDetail({ task, onClose }: { task: Task; onClose: () 
         id={`${tabsId}-${tab}-panel`}
         aria-labelledby={`${tabsId}-${tab}`}
         tabIndex={0}
-        className="outline-none"
+        className="focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus"
       >
         {panel()}
       </div>

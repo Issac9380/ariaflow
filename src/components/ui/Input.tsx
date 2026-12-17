@@ -10,7 +10,7 @@ export interface InputProps extends InputHTMLAttributes<HTMLInputElement> {
 export default function Input({ leading, trailing, className = '', ref, ...rest }: InputProps) {
   return (
     <div
-      className={`flex h-9 items-center gap-2 rounded-md border border-line bg-surface-2 px-3 transition-colors focus-within:border-focus focus-within:outline-2 focus-within:outline-offset-1 focus-within:outline-focus ${className}`}
+      className={`flex h-9 items-center gap-2 rounded-md border border-control bg-surface-2 px-3 transition-colors focus-within:border-focus focus-within:outline-2 focus-within:outline-offset-1 focus-within:outline-focus ${className}`}
     >
       {leading && <span className="shrink-0 text-text-3">{leading}</span>}
       <input

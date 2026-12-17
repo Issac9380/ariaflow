@@ -137,7 +137,12 @@ function Workspace() {
             {t('list.recordLimit')}
           </p>
         )}
-        <ul aria-label={t(`nav.${view}`)} className="min-h-0 flex-1 overflow-y-auto">
+        <ul
+          aria-label={t(`nav.${view}`)}
+          // 行里的按钮消失时焦点回到这里（见 TaskRow）
+          tabIndex={-1}
+          className="min-h-0 flex-1 overflow-y-auto focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus"
+        >
           {filtered.map((task) => (
             <TaskRow key={task.gid} task={task} onDetail={(item) => setDetailGid(item.gid)} />
           ))}

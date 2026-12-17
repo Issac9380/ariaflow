@@ -1,6 +1,6 @@
 import { getVersion } from '@tauri-apps/api/app';
 import { CircleAlert, FolderOpen } from 'lucide-react';
-import { useEffect, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { useI18n } from '../i18n';
 import * as api from '../lib/api';
 import { formatBytes } from '../lib/format';
@@ -47,6 +47,10 @@ interface Option<T extends string> {
   label: string;
 }
 
+/**
+ * 分段单选：只有选中的那一项在 Tab 顺序里，方向键切换并选中（单选组的惯例），
+ * Home、End 跳到首尾。
+ */
 function Segmented<T extends string>({
   label,
   value,
@@ -58,20 +62,53 @@ function Segmented<T extends string>({
   options: Option<T>[];
   onChange: (value: T) => void;
 }) {
+  const buttons = useRef<(HTMLButtonElement | null)[]>([]);
+
+  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
+    const current = options.findIndex((option) => option.value === value);
+    let next: number;
+    switch (event.key) {
+      case 'ArrowRight':
+      case 'ArrowDown':
+        next = (current + 1) % options.length;
+        break;
+      case 'ArrowLeft':
+      case 'ArrowUp':
+        next = (current - 1 + options.length) % options.length;
+        break;
+      case 'Home':
+        next = 0;
+        break;
+      case 'End':
+        next = options.length - 1;
+        break;
+      default:
+        return;
+    }
+    event.preventDefault();
+    if (options[next].value !== value) onChange(options[next].value);
+    buttons.current[next]?.focus();
+  };
+
   return (
     <div
       role="radiogroup"
       aria-label={label}
+      onKeyDown={onKeyDown}
       className="flex rounded-md border border-line bg-surface-2 p-0.5"
     >
-      {options.map((option) => {
+      {options.map((option, index) => {
         const checked = option.value === value;
         return (
           <button
             key={option.value}
+            ref={(element) => {
+              buttons.current[index] = element;
+            }}
             type="button"
             role="radio"
             aria-checked={checked}
+            tabIndex={checked ? 0 : -1}
             onClick={() => onChange(option.value)}
             className={`h-7 flex-1 rounded-xs px-2 text-[13px] transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus ${
               checked ? 'bg-stream-soft font-medium text-text' : 'text-text-2 hover:text-text'
@@ -113,17 +150,29 @@ export default function SettingsView() {
     };
   }, []);
 
-  // 设置在别处改了（比如顶栏切主题）之后，输入框跟着回到保存的值
+  // 设置在别处改了（比如顶栏切主题）之后，对应的输入框回到保存的值。
+  // 只动真的变了的那一项：别的输入框里没提交的内容不会被冲掉。
+  const saved = useRef(settings);
   useEffect(() => {
-    setDir(settings.downloadDir);
-    setMaxConcurrent(String(settings.maxConcurrent));
-    setMaxConnections(String(settings.maxConnections));
-    setDownloadLimit(kb(settings.maxOverallDownloadLimit));
-    setUploadLimit(kb(settings.maxOverallUploadLimit));
+    const before = saved.current;
+    saved.current = settings;
+    if (before.downloadDir !== settings.downloadDir) setDir(settings.downloadDir);
+    if (before.maxConcurrent !== settings.maxConcurrent) {
+      setMaxConcurrent(String(settings.maxConcurrent));
+    }
+    if (before.maxConnections !== settings.maxConnections) {
+      setMaxConnections(String(settings.maxConnections));
+    }
+    if (before.maxOverallDownloadLimit !== settings.maxOverallDownloadLimit) {
+      setDownloadLimit(kb(settings.maxOverallDownloadLimit));
+    }
+    if (before.maxOverallUploadLimit !== settings.maxOverallUploadLimit) {
+      setUploadLimit(kb(settings.maxOverallUploadLimit));
+    }
   }, [settings]);
 
-  const save = (next: Settings): void => {
-    void actions.saveSettings(next);
+  const save = (patch: Partial<Settings>): void => {
+    void actions.saveSettings(patch);
   };
 
   const pickDirectory = async (): Promise<void> => {
@@ -131,7 +180,7 @@ export default function SettingsView() {
       const chosen = await api.pickDirectory();
       if (chosen && chosen !== settings.downloadDir) {
         setDir(chosen);
-        save({ ...settings, downloadDir: chosen });
+        save({ downloadDir: chosen });
       }
     } catch (error) {
       pushToast('error', api.toMessage(error));
@@ -146,7 +195,7 @@ export default function SettingsView() {
       setDir(settings.downloadDir);
       return;
     }
-    if (value !== settings.downloadDir) save({ ...settings, downloadDir: value });
+    if (value !== settings.downloadDir) save({ downloadDir: value });
   };
 
   const parseWhole = (raw: string, min: number, max: number): number | null => {
@@ -161,13 +210,13 @@ export default function SettingsView() {
   const commitMaxConcurrent = (): void => {
     const value = parseWhole(maxConcurrent, 1, MAX_CONCURRENT);
     if (value === null) setMaxConcurrent(String(settings.maxConcurrent));
-    else if (value !== settings.maxConcurrent) save({ ...settings, maxConcurrent: value });
+    else if (value !== settings.maxConcurrent) save({ maxConcurrent: value });
   };
 
   const commitMaxConnections = (): void => {
     const value = parseWhole(maxConnections, 1, MAX_CONNECTIONS);
     if (value === null) setMaxConnections(String(settings.maxConnections));
-    else if (value !== settings.maxConnections) save({ ...settings, maxConnections: value });
+    else if (value !== settings.maxConnections) save({ maxConnections: value });
   };
 
   const commitLimit = (
@@ -181,7 +230,7 @@ export default function SettingsView() {
       return;
     }
     const bytes = value * 1000;
-    if (bytes !== settings[field]) save({ ...settings, [field]: bytes });
+    if (bytes !== settings[field]) save({ [field]: bytes });
   };
 
   const onEnter = (event: KeyboardEvent<HTMLInputElement>): void => {
@@ -329,7 +378,7 @@ export default function SettingsView() {
               value={settings.theme}
               options={themeOptions}
               onChange={(theme) => {
-                if (theme !== settings.theme) save({ ...settings, theme });
+                if (theme !== settings.theme) save({ theme });
               }}
             />
           </Row>
@@ -339,7 +388,7 @@ export default function SettingsView() {
               value={settings.language}
               options={languageOptions}
               onChange={(language) => {
-                if (language !== settings.language) save({ ...settings, language });
+                if (language !== settings.language) save({ language });
               }}
             />
           </Row>
@@ -355,9 +404,9 @@ export default function SettingsView() {
               role="switch"
               aria-checked={settings.minimizeToTray}
               aria-label={t('settings.minimizeToTray')}
-              onClick={() => save({ ...settings, minimizeToTray: !settings.minimizeToTray })}
+              onClick={() => save({ minimizeToTray: !settings.minimizeToTray })}
               className={`relative h-5 w-9 shrink-0 rounded-full transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus ${
-                settings.minimizeToTray ? 'bg-stream-strong' : 'bg-line'
+                settings.minimizeToTray ? 'bg-stream-strong' : 'bg-control'
               }`}
             >
               <span
@@ -380,7 +429,8 @@ export default function SettingsView() {
               >
                 {t('update.check')}
               </Button>
-              {state.status === 'available' && (
+              {(state.status === 'available' ||
+                (state.status === 'error' && state.version !== null)) && (
                 <Button onClick={() => void updater.install()}>{t('update.install')}</Button>
               )}
             </div>
@@ -399,17 +449,16 @@ export default function SettingsView() {
               </>
             )}
 
-            {updateMessage() && (
-              <p
-                aria-live="polite"
-                className="flex items-start gap-2 text-[13px] break-words text-text-2"
-              >
-                {state.status === 'error' && (
-                  <CircleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-bad" aria-hidden="true" />
-                )}
-                <span className="min-w-0">{updateMessage()}</span>
-              </p>
-            )}
+            {/* 播报区域一直在，内容出现时读屏软件才念得出来 */}
+            <p
+              aria-live="polite"
+              className="flex items-start gap-2 text-[13px] break-words text-text-2"
+            >
+              {state.status === 'error' && (
+                <CircleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-bad" aria-hidden="true" />
+              )}
+              <span className="min-w-0">{updateMessage()}</span>
+            </p>
 
             {state.status === 'available' && state.notes && (
               <div>

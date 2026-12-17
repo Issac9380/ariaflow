@@ -83,8 +83,8 @@ export default function SortMenu({ value, onChange }: SortMenuProps) {
         aria-haspopup="menu"
         aria-expanded={open}
         aria-controls={open ? menuId : undefined}
-        aria-label={t('topbar.sort')}
-        title={t('topbar.sort')}
+        aria-label={t('topbar.sort.current', { value: t(`topbar.sort.${value}`) })}
+        title={t('topbar.sort.current', { value: t(`topbar.sort.${value}`) })}
         icon={<ArrowUpDown className="h-4 w-4" aria-hidden="true" />}
         onClick={() => setOpen((current) => !current)}
       >

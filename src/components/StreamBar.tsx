@@ -2,10 +2,11 @@ import type { Task } from '../lib/types';
 
 export type StreamState = 'downloading' | 'waiting' | 'paused' | 'error' | 'complete';
 
+// 进度条是状态指示：每种填充色对轨道至少 3:1（WCAG 1.4.11），所以不用半透明的填充。
 const fills: Record<StreamState, string> = {
-  downloading: 'bg-stream',
-  waiting: 'bg-stream/40',
-  paused: 'bg-stream/60',
+  downloading: 'bg-stream-strong',
+  waiting: 'bg-stream-muted',
+  paused: 'bg-stream-muted',
   error: 'bg-bad',
   complete: 'bg-good',
 };

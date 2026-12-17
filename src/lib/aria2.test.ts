@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { partition, sortTasks, taskName, toTask } from "./aria2";
+import { isFileName, partition, sortTasks, taskName, toTask } from "./aria2";
 import type { TaskRecord, TaskRecords } from "./records";
 import type { Aria2Task, StateSnapshot, Task } from "./types";
 
@@ -219,6 +219,48 @@ describe("partition", () => {
       completed: [],
       failed: [],
     });
+  });
+
+  it("同一个 gid 出现在两个列表里时只算一次，以靠后的列表为准", () => {
+    // 快照是三次查询拼起来的：任务在查询之间从“下载中”变成“已完成”
+    const views = partition({
+      active: [raw({ gid: "x", status: "active", completedLength: "50" })],
+      waiting: [raw({ gid: "y", status: "waiting" }), raw({ gid: "y", status: "paused" })],
+      stopped: [raw({ gid: "x", status: "complete", completedLength: "100" })],
+    });
+    expect(views.downloading).toEqual([]);
+    expect(views.completed.map((task) => task.gid)).toEqual(["x"]);
+    expect(views.completed[0].completed).toBe(100);
+    expect(views.waiting.map((task) => task.gid)).toEqual(["y"]);
+    expect(views.waiting[0].status).toBe("paused");
+  });
+});
+
+describe("isFileName", () => {
+  it("普通文件名可以用", () => {
+    for (const name of ["report.pdf", "下载 (1).zip", "a.b.c", ".hidden", "file-name_v2"]) {
+      expect(isFileName(name), name).toBe(true);
+    }
+  });
+
+  it("带路径的名字不能用", () => {
+    for (const name of [
+      "..\\..\\..\\Users\\me\\Desktop\\report.exe",
+      "../report.exe",
+      "C:report.exe",
+      "folder/report.exe",
+      "..",
+      ".",
+      "",
+    ]) {
+      expect(isFileName(name), name).toBe(false);
+    }
+  });
+
+  it("Windows 上建不出文件的名字不能用", () => {
+    for (const name of ["a:b", "a*b", "a?b", 'a"b', "a<b", "a>b", "a|b", "name.", "name ", "a\u0000b"]) {
+      expect(isFileName(name), JSON.stringify(name)).toBe(false);
+    }
   });
 });
 

@@ -31,6 +31,8 @@ const TOAST_MS: Record<Toast['kind'], number> = { info: 5000, error: 9000 };
 
 const EMPTY_VIEWS: TaskViews = { downloading: [], waiting: [], completed: [], failed: [] };
 
+const STOPPED: ReadonlySet<string> = new Set(['complete', 'error', 'removed']);
+
 /** 当前时刻，Unix 秒。 */
 function now(): number {
   return Math.floor(Date.now() / 1000);
@@ -40,6 +42,23 @@ function findTask(snapshot: StateSnapshot | null, gid: string): Aria2Task | null
   if (!snapshot) return null;
   const all = [...snapshot.active, ...snapshot.waiting, ...snapshot.stopped];
   return all.find((task) => task.gid === gid) ?? null;
+}
+
+/** 快照里没有的任务，或已经结束的任务。 */
+function isStopped(task: Aria2Task | null): boolean {
+  return task === null || STOPPED.has(task.status);
+}
+
+/** 隐藏用户刚删掉、但快照里还看得到的任务。 */
+function withoutDropped(snapshot: StateSnapshot, dropped: ReadonlySet<string>): StateSnapshot {
+  if (dropped.size === 0) return snapshot;
+  const keep = (task: Aria2Task): boolean => !dropped.has(task.gid);
+  return {
+    ...snapshot,
+    active: snapshot.active.filter(keep),
+    waiting: snapshot.waiting.filter(keep),
+    stopped: snapshot.stopped.filter(keep),
+  };
 }
 
 /** 读设置之前的占位；后端返回后立即被替换。 */
@@ -66,10 +85,13 @@ export interface EngineActions {
   /** 清除全部已结束记录。 */
   purge(): Promise<void>;
   openPath(path: string, reveal: boolean): Promise<void>;
-  /** `quiet` 为真时不弹“设置已保存”（主题、语言这类随手切换）。 */
-  saveSettings(settings: Settings, quiet?: boolean): Promise<void>;
+  /** 只改传入的字段，其余沿用最新保存的值。`quiet` 为真时不弹“设置已保存”（主题、语言这类随手切换）。 */
+  saveSettings(patch: Partial<Settings>, quiet?: boolean): Promise<void>;
   /** 记下新建任务时的原始链接和“另存为”文件名，重试时用。 */
   rememberLinks(gid: string, uris: string[], out: string | null): void;
+  /** 焦点或指针停在提示条上时暂停倒计时，移开后重新计时。 */
+  holdToast(id: string): void;
+  releaseToast(id: string, kind: Toast['kind']): void;
 }
 
 export interface EngineContext {
@@ -82,6 +104,8 @@ export interface EngineContext {
   toasts: Toast[];
   pushToast(kind: Toast['kind'], text: string): void;
   dismissToast(id: string): void;
+  holdToast(id: string): void;
+  releaseToast(id: string, kind: Toast['kind']): void;
   actions: EngineActions;
 }
 
@@ -94,9 +118,15 @@ export function EngineProvider({ children }: { children: ReactNode }) {
   const [speedHistory, setSpeedHistory] = useState<{ down: number; up: number }[]>([]);
   const [engineInfo, setEngineInfo] = useState<EngineInfo | null>(null);
   const [toasts, setToasts] = useState<Toast[]>([]);
+  /** 用户刚删掉的任务；aria2 还没清掉它们时快照里还看得到。 */
+  const [dropped, setDropped] = useState<ReadonlySet<string>>(() => new Set());
 
   const snapshotRef = useRef<StateSnapshot | null>(null);
   const recordsRef = useRef<TaskRecords>(records);
+  const settingsRef = useRef<Settings>(defaultSettings);
+  const droppedRef = useRef<Set<string>>(new Set());
+  /** 正在排队的设置保存；每一条都等前一条结束再发给后端。 */
+  const saves = useRef<Promise<unknown>>(Promise.resolve());
   const askedMeta = useRef(new Set<string>());
   const missing = useRef(new Map<string, number>());
   const timers = useRef(new Map<string, number>());
@@ -110,6 +140,20 @@ export function EngineProvider({ children }: { children: ReactNode }) {
     setToasts((list) => list.filter((toast) => toast.id !== id));
   }, []);
 
+  const holdToast = useCallback((id: string): void => {
+    const timer = timers.current.get(id);
+    if (timer !== undefined) window.clearTimeout(timer);
+  }, []);
+
+  const releaseToast = useCallback(
+    (id: string, kind: Toast['kind']): void => {
+      const timer = timers.current.get(id);
+      if (timer !== undefined) window.clearTimeout(timer);
+      timers.current.set(id, window.setTimeout(() => dismissToast(id), TOAST_MS[kind]));
+    },
+    [dismissToast],
+  );
+
   const pushToast = useCallback(
     (kind: Toast['kind'], text: string): void => {
       const id = crypto.randomUUID();
@@ -118,6 +162,18 @@ export function EngineProvider({ children }: { children: ReactNode }) {
     },
     [dismissToast],
   );
+
+  /** 隐藏一个任务，并删掉它的档案。 */
+  const drop = useCallback((gid: string): void => {
+    droppedRef.current.add(gid);
+    setDropped(new Set(droppedRef.current));
+    setRecords((previous) => dropRecord(previous, gid));
+  }, []);
+
+  const rememberLinks = useCallback((gid: string, uris: string[], out: string | null): void => {
+    const stamp = now();
+    setRecords((previous) => setLinks(previous, gid, uris, stamp, out));
+  }, []);
 
   useEffect(() => {
     const pending = timers.current;
@@ -156,7 +212,9 @@ export function EngineProvider({ children }: { children: ReactNode }) {
     api
       .getSettings()
       .then((loaded) => {
-        if (!cancelled) setSettings(loaded);
+        if (cancelled) return;
+        settingsRef.current = loaded;
+        setSettings(loaded);
       })
       .catch((error: unknown) => {
         if (!cancelled) pushToast('error', api.toMessage(error));
@@ -200,9 +258,18 @@ export function EngineProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     // 没连上时列表是空的，不代表任务不在了
     if (!snapshot?.connected) return;
-    const live: Aria2Task[] = [...snapshot.active, ...snapshot.waiting, ...snapshot.stopped];
-    const present = new Set(live.map((task) => task.gid));
+    const all: Aria2Task[] = [...snapshot.active, ...snapshot.waiting, ...snapshot.stopped];
+    const present = new Set(all.map((task) => task.gid));
     const stamp = now();
+
+    // 用户刚删掉的任务：aria2 还没把它从已结束列表里清掉时，快照里还看得到它。
+    // 不为它建档案；等它从快照里消失就忘掉。
+    const hidden = droppedRef.current;
+    for (const gid of hidden) {
+      if (!present.has(gid)) hidden.delete(gid);
+    }
+    if (hidden.size !== dropped.size) setDropped(new Set(hidden));
+    const live = all.filter((task) => !hidden.has(task.gid));
 
     // 快照是分三次查询拼起来的，任务在两次查询之间换队列时会漏掉一次。连续两次不在才算不在。
     const current = recordsRef.current;
@@ -266,19 +333,31 @@ export function EngineProvider({ children }: { children: ReactNode }) {
         run(async () => {
           try {
             await api.rpc('remove', [gid]);
-          } catch {
-            // 正在下载的任务可能因为联系 tracker 超时而卡住，退回强制移除
-            await api.rpc('forceRemove', [gid]);
+          } catch (error) {
+            if (snapshotRef.current && !snapshotRef.current.connected) throw error;
+            if (!isStopped(findTask(snapshotRef.current, gid))) {
+              try {
+                // 正在下载的任务可能因为联系 tracker 超时而卡住，退回强制移除
+                await api.rpc('forceRemove', [gid]);
+              } catch (forceError) {
+                // 任务刚好结束：快照还停在“下载中”，再查一次真实状态
+                const latest = await api
+                  .rpc<Aria2Task>('tellStatus', [gid, ['status']])
+                  .catch(() => null);
+                if (latest === null || !STOPPED.has(latest.status)) throw forceError;
+              }
+            }
           }
           // 只移除任务的话，它会留在 aria2 的已结束列表里
           await api.rpc('removeDownloadResult', [gid]).catch(() => {});
+          drop(gid);
           pushToast('info', translate('toast.removed'));
         }),
       removeRecord: (gid) =>
         run(async () => {
           // 档案里的任务 aria2 已经不认识了，这时只需要删档案
           await api.rpc('removeDownloadResult', [gid]).catch(() => {});
-          setRecords((previous) => dropRecord(previous, gid));
+          drop(gid);
           pushToast('info', translate('toast.recordRemoved'));
         }),
       retry: (gid) =>
@@ -300,15 +379,19 @@ export function EngineProvider({ children }: { children: ReactNode }) {
           const options: Record<string, string> = {};
           if (raw.dir) options.dir = raw.dir;
           if (record?.out) options.out = record.out;
-          await api.rpc('addUri', [uris, options]);
+          const newGid = await api.rpc<string>('addUri', [uris, options]);
+          // 新任务沿用原来的链接和“另存为”文件名，再重试一次也不会丢
+          rememberLinks(newGid, uris, record?.out ?? null);
           // 旧的失败记录连同档案一起清掉，列表里只留新的那个
           await api.rpc('removeDownloadResult', [gid]).catch(() => {});
-          setRecords((previous) => dropRecord(previous, gid));
+          drop(gid);
           pushToast('info', translate('toast.retried'));
         }),
       purge: () =>
         run(async () => {
           await api.rpc('purgeDownloadResult');
+          for (const task of snapshotRef.current?.stopped ?? []) droppedRef.current.add(task.gid);
+          setDropped(new Set(droppedRef.current));
           setRecords((previous) => dropFinished(previous));
           pushToast('info', translate('toast.purged'));
         }),
@@ -316,24 +399,43 @@ export function EngineProvider({ children }: { children: ReactNode }) {
         run(async () => {
           await api.openPath(path, reveal);
         }),
-      saveSettings: (next, quiet = false) =>
+      saveSettings: (patch, quiet = false) =>
         run(async () => {
-          await api.saveSettings(next);
+          // 合并到最新的设置上：连着改两项时，后一次保存不会把前一次改回去
+          const next = { ...settingsRef.current, ...patch };
+          settingsRef.current = next;
           setSettings(next);
+          // 一条一条按顺序发给后端：两条同时在路上时，后端不保证先处理哪一条，
+          // 先发的那条可能后写进文件，把后一条的改动盖掉
+          const result = saves.current.then(
+            () => api.saveSettings(next),
+            () => api.saveSettings(next),
+          );
+          saves.current = result.catch(() => {});
+          try {
+            await result;
+          } catch (error) {
+            // 后端没写成时读回真实值，界面和文件保持一致
+            const actual = await api.getSettings().catch(() => null);
+            if (actual) {
+              settingsRef.current = actual;
+              setSettings(actual);
+            }
+            throw error;
+          }
           if (!quiet) pushToast('info', translate('toast.settingsSaved'));
         }),
-      rememberLinks: (gid, uris, out) => {
-        const stamp = now();
-        setRecords((previous) => setLinks(previous, gid, uris, stamp, out));
-      },
+      rememberLinks,
+      holdToast,
+      releaseToast,
     }),
-    [run, pushToast],
+    [run, pushToast, drop, rememberLinks, holdToast, releaseToast],
   );
 
-  const tasks = useMemo(
-    () => (snapshot ? partition(snapshot, records) : EMPTY_VIEWS),
-    [snapshot, records],
-  );
+  const tasks = useMemo(() => {
+    if (!snapshot) return EMPTY_VIEWS;
+    return partition(withoutDropped(snapshot, droppedRef.current), records);
+  }, [snapshot, records, dropped]);
 
   const value = useMemo<EngineContext>(
     () => ({
@@ -345,9 +447,23 @@ export function EngineProvider({ children }: { children: ReactNode }) {
       toasts,
       pushToast,
       dismissToast,
+      holdToast,
+      releaseToast,
       actions,
     }),
-    [snapshot, settings, tasks, speedHistory, engineInfo, toasts, pushToast, dismissToast, actions],
+    [
+      snapshot,
+      settings,
+      tasks,
+      speedHistory,
+      engineInfo,
+      toasts,
+      pushToast,
+      dismissToast,
+      holdToast,
+      releaseToast,
+      actions,
+    ],
   );
 
   return <EngineContext.Provider value={value}>{children}</EngineContext.Provider>;

@@ -68,16 +68,15 @@ export default function Topbar({
 
       {sort && onSort && <SortMenu value={sort} onChange={onSort} />}
 
-      {/* 主题和语言随手就切，保存时不弹提示；窗口窄时只留图标 */}
+      {/* 主题和语言随手就切，保存时不弹提示；窗口窄时只留图标。
+          读屏软件念的是“主题：深色”这样的名字，不只是“主题”。 */}
       <Button
         variant="ghost"
         size="sm"
-        aria-label={t('topbar.theme')}
-        title={t('topbar.theme')}
+        aria-label={t('topbar.theme.current', { value: t(`topbar.theme.${settings.theme}`) })}
+        title={t('topbar.theme.current', { value: t(`topbar.theme.${settings.theme}`) })}
         icon={<ThemeIcon className="h-4 w-4" aria-hidden="true" />}
-        onClick={() =>
-          void actions.saveSettings({ ...settings, theme: NEXT_THEME[settings.theme] }, true)
-        }
+        onClick={() => void actions.saveSettings({ theme: NEXT_THEME[settings.theme] }, true)}
       >
         <span className="max-[1040px]:hidden">{t(`topbar.theme.${settings.theme}`)}</span>
       </Button>
@@ -85,10 +84,10 @@ export default function Topbar({
       <Button
         variant="ghost"
         size="sm"
-        aria-label={t('topbar.language')}
-        title={t('topbar.language')}
+        aria-label={t('topbar.language.current', { value: t(`topbar.language.${language}`) })}
+        title={t('topbar.language.current', { value: t(`topbar.language.${language}`) })}
         icon={<Languages className="h-4 w-4" aria-hidden="true" />}
-        onClick={() => void actions.saveSettings({ ...settings, language: nextLanguage }, true)}
+        onClick={() => void actions.saveSettings({ language: nextLanguage }, true)}
       >
         <span className="max-[1040px]:hidden">{t(`topbar.language.${language}`)}</span>
       </Button>

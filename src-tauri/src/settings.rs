@@ -68,13 +68,43 @@ pub fn load(path: &Path) -> Settings {
 
 /// Writes the settings file atomically: temp file first, then rename over it.
 pub fn save(path: &Path, settings: &Settings) -> Result<(), String> {
+    let json = serde_json::to_string_pretty(settings).map_err(|err| err.to_string())?;
+    write_atomic(path, &json)
+}
+
+/// How many download directories are remembered.
+pub const KNOWN_DIRS_LIMIT: usize = 64;
+
+/// Directories AriaFlow has handed to aria2, oldest first.
+///
+/// A task can be saved to a folder of its own, and the default download
+/// directory can change later. `open_path` accepts files inside any of these,
+/// so "Open" keeps working for tasks that live somewhere else.
+pub fn load_known_dirs(path: &Path) -> Vec<String> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => serde_json::from_str(&text).unwrap_or_default(),
+        Err(_) => Vec::new(),
+    }
+}
+
+pub fn save_known_dirs(path: &Path, dirs: &[String]) -> Result<(), String> {
+    let json = serde_json::to_string_pretty(dirs).map_err(|err| err.to_string())?;
+    write_atomic(path, &json)
+}
+
+fn write_atomic(path: &Path, json: &str) -> Result<(), String> {
     let dir = path
         .parent()
         .ok_or_else(|| format!("{} has no parent directory", path.display()))?;
     std::fs::create_dir_all(dir)
         .map_err(|err| format!("failed to create {}: {err}", dir.display()))?;
-    let tmp = path.with_extension("json.tmp");
-    let json = serde_json::to_string_pretty(settings).map_err(|err| err.to_string())?;
+    // 每次写用独立的临时文件：两条保存同时进行时不会互相覆盖对方的临时文件
+    let name = path
+        .file_name()
+        .ok_or_else(|| format!("{} has no file name", path.display()))?
+        .to_string_lossy()
+        .into_owned();
+    let tmp = dir.join(format!(".{name}.{}.tmp", uuid::Uuid::new_v4().simple()));
     std::fs::write(&tmp, json).map_err(|err| format!("failed to write {}: {err}", tmp.display()))?;
     std::fs::rename(&tmp, path)
         .map_err(|err| format!("failed to replace {}: {err}", path.display()))?;
@@ -151,5 +181,42 @@ mod tests {
         let path = dir.join("settings.json");
         std::fs::write(&path, "{ this is not json").unwrap();
         assert_eq!(load(&path), Settings::default());
+    }
+
+    #[test]
+    fn known_dirs_roundtrip_and_tolerate_bad_files() {
+        let dir = temp_dir("dirs");
+        let path = dir.join("known-dirs.json");
+        assert!(load_known_dirs(&path).is_empty());
+
+        let dirs = vec!["C:\\Users\\Issac\\Downloads".to_string(), "D:\\Videos".to_string()];
+        save_known_dirs(&path, &dirs).unwrap();
+        assert_eq!(load_known_dirs(&path), dirs);
+
+        std::fs::write(&path, "{ not a list").unwrap();
+        assert!(load_known_dirs(&path).is_empty());
+    }
+
+    #[test]
+    fn concurrent_saves_all_succeed_and_leave_no_temp_files() {
+        let dir = temp_dir("concurrent");
+        let path = dir.join("settings.json");
+        let handles: Vec<_> = (1..=8u32)
+            .map(|n| {
+                let path = path.clone();
+                std::thread::spawn(move || {
+                    let mut settings = Settings::default();
+                    settings.max_concurrent = n;
+                    save(&path, &settings).unwrap();
+                })
+            })
+            .collect();
+        for handle in handles {
+            handle.join().unwrap();
+        }
+
+        let loaded = load(&path);
+        assert!((1..=8).contains(&loaded.max_concurrent));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
     }
 }

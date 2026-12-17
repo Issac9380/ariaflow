@@ -8,11 +8,15 @@
   --surface: #FFFFFF;
   --surface-2: #F7FAFA;
   --line: #D8E2E6;
+  /* 输入框边框、开关关闭时的轨道：对所在底色至少 3:1 */
+  --control: #7C9099;
   --text: #0F2027;
   --text-2: #4E636C;
   --text-3: #5E737C;
   --stream: #0E8FA3;
   --stream-strong: #0B7285;
+  /* 等待和暂停时的进度条填充：对轨道至少 3:1 */
+  --stream-muted: #2F8795;
   --on-stream: #FFFFFF;
   --stream-soft: #D5F0F4;
   --upload: #C96A0A;
@@ -32,11 +36,13 @@
   --surface: #122127;
   --surface-2: #172A31;
   --line: #1F343C;
+  --control: #6F8A95;
   --text: #E7F0F2;
   --text-2: #93A9B1;
   --text-3: #7F96A0;
   --stream: #35C3D6;
   --stream-strong: #35C3D6;
+  --stream-muted: #2A8FA0;
   --on-stream: #062A31;
   --stream-soft: #12333A;
   --upload: #F2A33A;
@@ -55,11 +61,13 @@
   --color-surface: var(--surface);
   --color-surface-2: var(--surface-2);
   --color-line: var(--line);
+  --color-control: var(--control);
   --color-text: var(--text);
   --color-text-2: var(--text-2);
   --color-text-3: var(--text-3);
   --color-stream: var(--stream);
   --color-stream-strong: var(--stream-strong);
+  --color-stream-muted: var(--stream-muted);
   --color-on-stream: var(--on-stream);
   --color-stream-soft: var(--stream-soft);
   --color-upload: var(--upload);

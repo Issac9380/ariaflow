@@ -2,6 +2,7 @@ import type { zh } from './zh';
 
 export const en: Record<keyof typeof zh, string> = {
   'app.name': 'AriaFlow',
+  'app.version': 'v{version}',
 
   'nav.label': 'Main navigation',
   'nav.downloading': 'Downloading',
@@ -17,14 +18,17 @@ export const en: Record<keyof typeof zh, string> = {
   'topbar.theme.dark': 'Dark',
   'topbar.theme.light': 'Light',
   'topbar.theme.system': 'System',
+  'topbar.theme.current': 'Theme: {value}',
   'topbar.language': 'Language',
   'topbar.language.zh': '中文',
   'topbar.language.en': 'English',
+  'topbar.language.current': 'Language: {value}',
   'topbar.newTask': 'New task',
   'topbar.sort': 'Sort',
   'topbar.sort.default': 'Default',
   'topbar.sort.name': 'Name',
   'topbar.sort.size': 'Size',
+  'topbar.sort.current': 'Sort: {value}',
 
   'list.recordLimit': 'Only the 500 most recent finished tasks are kept',
   'list.connecting': 'Connecting to the engine',
@@ -109,6 +113,7 @@ export const en: Record<keyof typeof zh, string> = {
   'add.dir.pick': 'Choose folder',
   'add.out.label': 'File name',
   'add.out.hint': 'Leave empty to use the name the server provides.',
+  'add.out.invalid': 'A file name cannot contain \\ / : * ? " < > |, and cannot end with a dot or a space.',
   'add.connections.label': 'Connections',
   'add.connections.hint': 'Up to 16 connections per server.',
   'add.submit': 'New task',
@@ -127,6 +132,8 @@ export const en: Record<keyof typeof zh, string> = {
   'detail.error.title': 'Download failed',
   'detail.error.code': 'Error code {code}',
   'detail.files.empty': 'No file information',
+  'detail.files.archived':
+    'This task was restored from AriaFlow records after a restart; aria2 no longer keeps its file list.',
   'detail.files.unselected': 'Skipped',
   'detail.files.count': '{count} files, {size}',
   'detail.peers.title': 'Peers',

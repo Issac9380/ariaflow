@@ -99,17 +99,20 @@ export function partition(
 ): TaskViews {
   const views: TaskViews = { downloading: [], waiting: [], completed: [], failed: [] };
   const live = new Set<string>();
+  // 三次查询之间任务可能换了队列，同一个 gid 会出现在两个列表里；后查到的状态更新
+  const tasks = new Map<string, Task>();
 
   const collect = (list: Aria2Task[] | undefined): void => {
     for (const raw of list ?? []) {
       live.add(raw.gid);
-      push(views, toTask(raw, records[raw.gid]));
+      tasks.set(raw.gid, toTask(raw, records[raw.gid]));
     }
   };
 
   collect(snapshot.active);
   collect(snapshot.waiting);
   collect(snapshot.stopped);
+  for (const task of tasks.values()) push(views, task);
 
   for (const [gid, record] of Object.entries(records)) {
     if (live.has(gid) || record.task === null) continue;
@@ -141,4 +144,14 @@ export function taskPath(task: Task): string {
   if (!dir) return task.name;
   const separator = dir.includes('\\') && !dir.includes('/') ? '\\' : '/';
   return `${dir}${separator}${task.name}`;
+}
+
+/**
+ * “另存为”能不能用这个名字。只接受纯文件名：带路径分隔符的名字会让 aria2
+ * 写到下载目录外面，Windows 上其余几个字符和末尾的点、空格也建不出文件。
+ */
+export function isFileName(name: string): boolean {
+  if (name === '' || name === '.' || name === '..') return false;
+  // eslint-disable-next-line no-control-regex
+  return !/[\\/:*?"<>|\u0000-\u001f]/.test(name) && !/[. ]$/.test(name);
 }

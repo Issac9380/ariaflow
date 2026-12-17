@@ -2,6 +2,7 @@
 
 use crate::engine::{self, Engine, EngineInfo};
 use crate::settings::{self, Settings};
+use crate::tray;
 use crate::AppState;
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -33,7 +34,40 @@ pub async fn rpc(
         .engine
         .as_ref()
         .ok_or_else(|| engine_unavailable(&state))?;
-    engine.call(&method, params).await
+    // “另存为”只能是文件名：带路径的名字会让 aria2 写到下载目录外面
+    if let Some(out) = add_options(&method, &params)
+        .and_then(|options| options.get("out"))
+        .and_then(Value::as_str)
+    {
+        if !engine::is_file_name(out) {
+            return Err(format!("the out option must be a file name without a path: {out}"));
+        }
+    }
+    let dir = download_dir_option(&method, &params);
+    let answer = engine.call(&method, params).await?;
+    // Only a download aria2 accepted counts: that folder now holds its files.
+    if let Some(dir) = dir {
+        state.remember_dir(&dir);
+    }
+    Ok(answer)
+}
+
+/// The options object of an `add*` call, when the call has one.
+fn add_options<'a>(method: &str, params: &'a [Value]) -> Option<&'a Value> {
+    match method {
+        "aria2.addUri" | "aria2.addMetalink" => params.get(1),
+        "aria2.addTorrent" => params.get(2),
+        _ => None,
+    }
+}
+
+/// The `dir` option of an `add*` call, when it has one.
+fn download_dir_option(method: &str, params: &[Value]) -> Option<String> {
+    add_options(method, params)?
+        .get("dir")?
+        .as_str()
+        .filter(|dir| !dir.is_empty())
+        .map(str::to_string)
 }
 
 #[tauri::command]
@@ -47,17 +81,27 @@ pub fn get_settings(state: State<'_, AppState>) -> Settings {
 
 #[tauri::command]
 pub async fn save_settings(
+    app: AppHandle,
     state: State<'_, AppState>,
     settings: Settings,
 ) -> Result<(), String> {
     settings::save(&state.settings_path, &settings)?;
-    {
+    let previous = {
         let mut current = state
             .settings
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        *current = settings.clone();
+        std::mem::replace(&mut *current, settings.clone())
+    };
+    // Files already downloaded into the old folder must stay openable.
+    if previous.download_dir != settings.download_dir {
+        state.remember_dir(&previous.download_dir);
     }
+    if previous.language != settings.language {
+        tray::apply_language(&app, &settings.language);
+    }
+    // Without an engine there is nothing to push the limits to; they are
+    // applied at the next start. Appearance settings still take effect.
     if let Some(engine) = state.engine.as_ref() {
         apply_settings(engine, &settings).await?;
     }
@@ -138,8 +182,10 @@ pub async fn pick_directory(
     Ok(Some(path.to_string_lossy().into_owned()))
 }
 
-/// Opens a file or folder, but only when it lives inside the download
-/// directory: the frontend must not be able to launch arbitrary paths.
+/// Opens a file or folder, but only when it lives inside a directory AriaFlow
+/// downloads into: the default one or one a task was saved to. The frontend
+/// must not be able to launch arbitrary paths, and a file name that came from
+/// a server must not be able to step out of its folder.
 #[tauri::command]
 pub fn open_path(
     app: AppHandle,
@@ -147,14 +193,26 @@ pub fn open_path(
     path: String,
     reveal: bool,
 ) -> Result<(), String> {
-    let dir = state
+    let mut roots = vec![state
         .settings
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .download_dir
-        .clone();
-    if !engine::is_path_allowed(Path::new(&path), Path::new(&dir)) {
-        return Err(format!("path is outside the download directory: {path}"));
+        .clone()];
+    roots.extend(
+        state
+            .known_dirs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .iter()
+            .cloned(),
+    );
+    let allowed = roots
+        .iter()
+        .filter(|root| !root.is_empty())
+        .any(|root| engine::is_path_allowed(Path::new(&path), Path::new(root)));
+    if !allowed {
+        return Err(format!("path is outside the download directories: {path}"));
     }
     if reveal {
         app.opener()
@@ -174,6 +232,8 @@ fn shell_open(path: &str) -> Result<(), String> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::UI::Shell::ShellExecuteW;
     use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    mark_downloaded(path);
 
     let wide = |text: &str| -> Vec<u16> {
         std::ffi::OsStr::new(text)
@@ -209,6 +269,28 @@ fn shell_open(path: &str) -> Result<(), String> {
     tauri_plugin_opener::open_path(path, None::<&str>).map_err(|err| err.to_string())
 }
 
+/// Marks a file as downloaded from the internet, the way a browser does.
+///
+/// Windows uses the mark to decide whether to check a program or script before
+/// it runs (SmartScreen, the script-host warnings). aria2 does not write it,
+/// so a file saved by AriaFlow would otherwise be launched unchecked. A mark
+/// that is already there is left alone. Best effort: a filesystem without
+/// alternate data streams just skips it.
+#[cfg(windows)]
+pub(crate) fn mark_downloaded(path: &str) {
+    if !Path::new(path).is_file() {
+        return;
+    }
+    let stream = format!("{path}:Zone.Identifier");
+    if std::fs::metadata(&stream).is_ok() {
+        return;
+    }
+    let _ = std::fs::write(&stream, b"[ZoneTransfer]\r\nZoneId=3\r\n");
+}
+
+#[cfg(not(windows))]
+pub(crate) fn mark_downloaded(_path: &str) {}
+
 #[tauri::command]
 pub fn engine_info(state: State<'_, AppState>) -> EngineInfo {
     match state.engine.as_ref() {
@@ -222,14 +304,20 @@ pub fn engine_info(state: State<'_, AppState>) -> EngineInfo {
     }
 }
 
-/// Stops aria2 so it saves its session before an update is installed.
+/// Asks aria2 to write its session file before an update is installed.
 ///
-/// On Windows the updater launches the installer and ends the process without
-/// going through `RunEvent::Exit`, so the frontend calls this first. Until
-/// then downloads keep running, including while the installer is downloading.
+/// The engine keeps running. If the install does not happen (the user
+/// declines the elevation prompt, the installer cannot be launched), downloads
+/// carry on as if nothing had been asked. When the installer does run, the
+/// app process is gone by then or the installer closes it.
 #[tauri::command]
-pub async fn prepare_update(app: AppHandle) {
-    crate::stop_engine(&app);
+pub async fn prepare_update(state: State<'_, AppState>) -> Result<(), String> {
+    if let Some(engine) = state.engine.as_ref() {
+        // aria2 saves the session on its own every 30 seconds, so a failure
+        // here is not a reason to block the update.
+        let _ = engine.call("aria2.saveSession", vec![]).await;
+    }
+    Ok(())
 }
 
 fn engine_unavailable(state: &AppState) -> String {
@@ -270,7 +358,8 @@ fn base64_encode(data: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::base64_encode;
+    use super::{base64_encode, download_dir_option};
+    use serde_json::json;
 
     #[test]
     fn base64_matches_the_rfc_4648_vectors() {
@@ -283,6 +372,38 @@ mod tests {
         assert_eq!(base64_encode(b"foobar"), "Zm9vYmFy");
     }
 
+    #[test]
+    fn download_dir_option_reads_the_dir_of_add_calls() {
+        let options = json!({ "dir": "D:\\Videos", "out": "a.mp4" });
+        let uris = json!(["http://example.com/a"]);
+        assert_eq!(
+            download_dir_option("aria2.addUri", &[uris.clone(), options.clone()]).as_deref(),
+            Some("D:\\Videos")
+        );
+        assert_eq!(
+            download_dir_option("aria2.addMetalink", &[uris.clone(), options.clone()]).as_deref(),
+            Some("D:\\Videos")
+        );
+        assert_eq!(
+            download_dir_option("aria2.addTorrent", &[json!("base64"), json!([]), options])
+                .as_deref(),
+            Some("D:\\Videos")
+        );
+        assert_eq!(download_dir_option("aria2.addUri", &[uris.clone()]), None);
+        assert_eq!(
+            download_dir_option("aria2.addUri", &[uris.clone(), json!({ "out": "a" })]),
+            None
+        );
+        assert_eq!(
+            download_dir_option("aria2.addUri", &[uris.clone(), json!({ "dir": "" })]),
+            None
+        );
+        assert_eq!(
+            download_dir_option("aria2.tellStatus", &[json!("gid"), json!({ "dir": "D:\\" })]),
+            None
+        );
+    }
+
     #[cfg(windows)]
     #[test]
     fn opening_a_missing_file_reports_the_system_error() {
@@ -292,5 +413,35 @@ mod tests {
             error.starts_with("cannot open Z:\\ariaflow-does-not-exist.zzz: system error "),
             "{error}"
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn marks_a_file_as_downloaded_and_leaves_an_existing_mark_alone() {
+        let dir = std::env::temp_dir().join(format!(
+            "ariaflow-motw-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("setup.exe");
+        std::fs::write(&file, b"MZ").unwrap();
+        let stream = format!("{}:Zone.Identifier", file.display());
+        let path = file.to_string_lossy().into_owned();
+
+        super::mark_downloaded(&path);
+        assert_eq!(
+            std::fs::read_to_string(&stream).unwrap(),
+            "[ZoneTransfer]\r\nZoneId=3\r\n"
+        );
+
+        std::fs::write(&stream, "custom").unwrap();
+        super::mark_downloaded(&path);
+        assert_eq!(std::fs::read_to_string(&stream).unwrap(), "custom");
+
+        // A folder is not marked, and no stream is created for it.
+        let folder = dir.join("sub");
+        std::fs::create_dir_all(&folder).unwrap();
+        super::mark_downloaded(&folder.to_string_lossy());
+        assert!(!std::path::Path::new(&format!("{}:Zone.Identifier", folder.display())).exists());
     }
 }
